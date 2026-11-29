@@ -3,6 +3,7 @@ export type PinnedLayout = 'keep' | 'en' | 'ru';
 export type ThemeMode = 'system' | 'light' | 'dark';
 export type SnippetActivation = 'space' | 'tab' | 'instant';
 export type WordSource = 'manual' | 'auto_learned';
+export type ScreenshotFormat = 'png' | 'jpeg';
 
 export interface LayoutConfig {
   auto_switch: boolean;
@@ -68,6 +69,7 @@ export interface ScreenshotConfig {
   copy_after_save: boolean;
   default_color: string;
   default_stroke_width: number;
+  image_format: ScreenshotFormat;
 }
 
 export interface SystemConfig {
@@ -126,6 +128,7 @@ export interface CaptureMetadata {
   show_magnifier: boolean;
   default_color: string;
   default_stroke_width: number;
+  image_format: ScreenshotFormat;
 }
 
 export type EngineAction =

@@ -183,7 +183,8 @@ export function exportSelectionToPng(
   selection: SelectionBox,
   annotations: AnnotationItem[],
   scaleX = 1,
-  scaleY = 1
+  scaleY = 1,
+  format: 'png' | 'jpeg' = 'png'
 ): string {
   const sx = Math.max(0, Math.round(selection.x * scaleX));
   const sy = Math.max(0, Math.round(selection.y * scaleY));
@@ -206,5 +207,5 @@ export function exportSelectionToPng(
   }
   ctx.restore();
 
-  return out.toDataURL('image/png');
+  return format === 'jpeg' ? out.toDataURL('image/jpeg', 0.95) : out.toDataURL('image/png');
 }

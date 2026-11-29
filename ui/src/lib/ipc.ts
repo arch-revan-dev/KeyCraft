@@ -71,6 +71,7 @@ export function createDefaultConfig(): KeyCraftConfig {
       copy_after_save: true,
       default_color: '#DC2626',
       default_stroke_width: 3,
+      image_format: 'png',
     },
     system: {
       theme: 'system',
@@ -146,6 +147,11 @@ export async function setOsSnippingPrtScEnabled(enabled: boolean): Promise<boole
   return invoke<boolean>('set_os_snipping_prtsc_enabled', { enabled });
 }
 
+export async function openWindowsKeyboardSettings(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke<void>('open_windows_keyboard_settings');
+}
+
 export async function listRunningApps(): Promise<RunningAppInfo[]> {
   if (!isTauriRuntime()) {
     return [
@@ -187,6 +193,7 @@ export async function getCaptureMetadata(): Promise<CaptureMetadata> {
       show_magnifier: true,
       default_color: '#DC2626',
       default_stroke_width: 3,
+      image_format: 'png',
     };
   }
   return invoke<CaptureMetadata>('get_capture_metadata');
@@ -202,9 +209,12 @@ export async function screenshotCopyPng(pngBase64: string): Promise<void> {
   await invoke<void>('screenshot_copy_png', { pngBase64 });
 }
 
-export async function screenshotSavePng(pngBase64: string): Promise<string> {
+export async function screenshotSavePng(
+  pngBase64: string,
+  fileBase64?: string | null
+): Promise<string> {
   if (!isTauriRuntime()) return 'KeyCraft_preview.png';
-  return invoke<string>('screenshot_save_png', { pngBase64 });
+  return invoke<string>('screenshot_save_png', { pngBase64, fileBase64: fileBase64 ?? null });
 }
 
 export async function screenshotPinPng(pngBase64: string, screenX: number, screenY: number): Promise<void> {

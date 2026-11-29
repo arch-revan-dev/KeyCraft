@@ -87,6 +87,7 @@ pub fn open_screenshot_overlay_async(app: AppHandle, mode: String) {
                     WebviewUrl::App(url.into()),
                 )
                 .title("KeyCraft Скриншот")
+                .visible(false)
                 .decorations(false)
                 .transparent(true)
                 .always_on_top(true)
@@ -98,6 +99,7 @@ pub fn open_screenshot_overlay_async(app: AppHandle, mode: String) {
                     Ok(win) => {
                         let _ = win.set_position(PhysicalPosition::new(origin_x, origin_y));
                         let _ = win.set_size(PhysicalSize::new(width, height));
+                        let _ = win.show();
                         let _ = win.set_focus();
 
                         let app_handle = app_ui.clone();

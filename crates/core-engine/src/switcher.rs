@@ -137,7 +137,9 @@ pub fn evaluate_layout_switch(
             let native_lang = if ru_c > en_c { Language::Ru } else { Language::En };
             // For sticky leading Shift, require an exact embedded dictionary match (never mutate user terms/acronyms).
             let valid_target = match pat {
-                CasePattern::AccidentalCapsLock => dict.contains(&core_lower, native_lang),
+                CasePattern::AccidentalCapsLock => {
+                    !dict.is_user_word(&core_lower) && dict.contains(&core_lower, native_lang)
+                }
                 CasePattern::StickyLeadingShift => {
                     !dict.is_user_word(&core_lower) && dict.rank(&core_lower, native_lang).is_some()
                 }

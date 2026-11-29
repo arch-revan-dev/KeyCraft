@@ -113,7 +113,7 @@ pub fn run() {
 
             tauri::http::Response::builder()
                 .status(if bytes.is_empty() { 404 } else { 200 })
-                .header("Content-Type", "image/png")
+                .header("Content-Type", "image/bmp")
                 .header("Access-Control-Allow-Origin", "*")
                 .header("Cache-Control", "no-store")
                 .body(bytes)
@@ -128,6 +128,7 @@ pub fn run() {
             commands::toggle_enabled,
             commands::get_runtime_status,
             commands::set_os_snipping_prtsc_enabled,
+            commands::open_windows_keyboard_settings,
             commands::add_dictionary_word,
             commands::list_running_apps,
             commands::sandbox_process_event,

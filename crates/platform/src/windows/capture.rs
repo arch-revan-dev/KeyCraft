@@ -1,7 +1,6 @@
 //! Offline DPI-aware screen capture (DXGI Desktop Duplication + seamless GDI BitBlt fallback)
 //! and DWM extended window-frame enumeration for active-window / hover-snap screenshots.
 
-use std::io::Cursor;
 use std::ptr;
 
 use windows::core::Interface;
@@ -28,21 +27,34 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::{CapturedFrame, PlatformError, PlatformResult, ScreenRect};
 
-fn encode_rgba_to_png(width: u32, height: u32, rgba: &[u8]) -> PlatformResult<Vec<u8>> {
-    let mut out = Vec::with_capacity((width * height) as usize);
-    {
-        let mut encoder = png::Encoder::new(Cursor::new(&mut out), width, height);
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
-        encoder.set_compression(png::Compression::Fast);
-        let mut writer = encoder
-            .write_header()
-            .map_err(|e| PlatformError::CaptureError(format!("PNG header error: {e}")))?;
-        writer
-            .write_image_data(rgba)
-            .map_err(|e| PlatformError::CaptureError(format!("PNG encode error: {e}")))?;
-    }
-    Ok(out)
+/// Wrap raw top-down 32-bit BGRA pixels in a 54-byte uncompressed BMP container (~1–2 ms vs ~120 ms for PNG).
+/// Served directly over the in-memory `keycraft-capture://` protocol with zero base64 or deflate overhead.
+fn encode_bgra_to_bmp(width: u32, height: u32, bgra: &[u8]) -> Vec<u8> {
+    let pixel_bytes = bgra.len() as u32;
+    let file_size = 54u32.saturating_add(pixel_bytes);
+    let mut out = Vec::with_capacity(file_size as usize);
+
+    // BITMAPFILEHEADER (14 bytes)
+    out.extend_from_slice(b"BM");
+    out.extend_from_slice(&file_size.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes()); // reserved
+    out.extend_from_slice(&54u32.to_le_bytes()); // pixel data offset
+
+    // BITMAPINFOHEADER (40 bytes, top-down negative height, BI_RGB 32-bit BGRA)
+    out.extend_from_slice(&40u32.to_le_bytes());
+    out.extend_from_slice(&(width as i32).to_le_bytes());
+    out.extend_from_slice(&(-(height as i32)).to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes()); // planes
+    out.extend_from_slice(&32u16.to_le_bytes()); // bpp
+    out.extend_from_slice(&0u32.to_le_bytes()); // BI_RGB
+    out.extend_from_slice(&pixel_bytes.to_le_bytes());
+    out.extend_from_slice(&0i32.to_le_bytes()); // x ppm
+    out.extend_from_slice(&0i32.to_le_bytes()); // y ppm
+    out.extend_from_slice(&0u32.to_le_bytes()); // colors used
+    out.extend_from_slice(&0u32.to_le_bytes()); // important colors
+
+    out.extend_from_slice(bgra);
+    out
 }
 
 fn extended_window_rect(hwnd: HWND) -> Option<ScreenRect> {
@@ -167,26 +179,19 @@ fn try_capture_dxgi_primary(expected_w: u32, expected_h: u32) -> Option<Vec<u8>>
         let w = desc.Width as usize;
         let h = desc.Height as usize;
         let pitch = mapped.RowPitch as usize;
-        let mut rgba = vec![0u8; w * h * 4];
+        let mut bgra = vec![0u8; w * h * 4];
         for y in 0..h {
             let src_row = std::slice::from_raw_parts(mapped.pData.cast::<u8>().add(y * pitch), w * 4);
-            let dst_row = &mut rgba[y * w * 4..(y + 1) * w * 4];
-            for (src, dst) in src_row
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .zip(dst_row.as_chunks_mut::<4>().0.iter_mut())
-            {
-                dst[0] = src[2]; // R
-                dst[1] = src[1]; // G
-                dst[2] = src[0]; // B
-                dst[3] = 255;    // A
+            let dst_row = &mut bgra[y * w * 4..(y + 1) * w * 4];
+            dst_row.copy_from_slice(src_row);
+            for px in dst_row.as_chunks_mut::<4>().0 {
+                px[3] = 255;
             }
         }
 
         context.Unmap(&staging, 0);
         let _ = dupl.ReleaseFrame();
-        Some(rgba)
+        Some(bgra)
     }
 }
 
@@ -251,8 +256,8 @@ fn capture_gdi_virtual(x: i32, y: i32, width: u32, height: u32) -> PlatformResul
             return Err(PlatformError::CaptureError("GDI BitBlt/GetDIBits failed".to_string()));
         }
 
+        // Keep native BGRA layout directly (zero R/B swap needed for BMP); ensure opaque alpha.
         for px in bgra.as_chunks_mut::<4>().0 {
-            px.swap(0, 2); // BGRA -> RGBA
             px[3] = 255;
         }
         Ok(bgra)
@@ -275,7 +280,7 @@ pub fn capture_virtual_screen() -> PlatformResult<CapturedFrame> {
 
     // Use fast, stall-free DPI-aware GDI BitBlt across the full virtual screen (avoids hybrid-GPU DXGI DWM hangs),
     // falling back to DXGI Desktop Duplication only if GDI BitBlt fails.
-    let rgba = match capture_gdi_virtual(origin_x, origin_y, width, height) {
+    let bgra = match capture_gdi_virtual(origin_x, origin_y, width, height) {
         Ok(buf) => buf,
         Err(gdi_err) => {
             if origin_x == 0 && origin_y == 0 {
@@ -286,7 +291,7 @@ pub fn capture_virtual_screen() -> PlatformResult<CapturedFrame> {
         }
     };
 
-    let png_bytes = encode_rgba_to_png(width, height, &rgba)?;
+    let png_bytes = encode_bgra_to_bmp(width, height, &bgra);
 
     Ok(CapturedFrame {
         origin_x,

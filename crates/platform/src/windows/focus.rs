@@ -303,7 +303,7 @@ pub fn spawn_focus_monitor(
                                     last_snip_redirect = std::time::Instant::now();
                                     dismiss_os_snipping_overlay(fg);
                                     // Wait briefly for Windows dimmed capture layer to clear before KeyCraft captures
-                                    std::thread::sleep(std::time::Duration::from_millis(160));
+                                    std::thread::sleep(std::time::Duration::from_millis(70));
                                     let _ = event_tx_worker.try_send(
                                         PlatformEvent::ScreenshotHotkey("region".to_string()),
                                     );

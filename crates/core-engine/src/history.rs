@@ -29,6 +29,17 @@ pub struct CorrectionHistory {
     cancel_counts: HashMap<String, u8>,
 }
 
+fn normalize_learn_key(word: &str) -> String {
+    word.trim()
+        .trim_matches(|c: char| {
+            matches!(
+                c,
+                '.' | ',' | '!' | '?' | ';' | ':' | '(' | ')' | '[' | ']' | '{' | '}' | '«' | '»' | '"' | '\''
+            )
+        })
+        .to_lowercase()
+}
+
 impl CorrectionHistory {
     #[must_use]
     pub fn new() -> Self {
@@ -59,11 +70,14 @@ impl CorrectionHistory {
         let mut learned = None;
 
         if auto_learn_enabled
-            && matches!(rec.kind, CorrectionKind::LayoutSwitch | CorrectionKind::TypoFix)
+            && matches!(
+                rec.kind,
+                CorrectionKind::LayoutSwitch | CorrectionKind::TypoFix | CorrectionKind::CapsLockFix
+            )
         {
-            let key = rec.original_word.trim().to_lowercase();
+            let key = normalize_learn_key(&rec.original_word);
             if !key.is_empty() {
-                let threshold = auto_learn_threshold.clamp(2, 10);
+                let threshold = auto_learn_threshold.clamp(1, 10);
                 let count = self.cancel_counts.entry(key.clone()).or_insert(0);
                 *count = count.saturating_add(1);
                 if *count >= threshold {
@@ -78,7 +92,7 @@ impl CorrectionHistory {
     #[must_use]
     pub fn cancel_count(&self, word: &str) -> u8 {
         self.cancel_counts
-            .get(&word.trim().to_lowercase())
+            .get(&normalize_learn_key(word))
             .copied()
             .unwrap_or(0)
     }

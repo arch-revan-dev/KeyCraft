@@ -173,18 +173,28 @@
                 e.preventDefault();
                 saveEdit();
               }}
-              onkeydown={(e) => {
-                if (e.key === 'Escape') cancelEdit();
-              }}
             >
               <div class="form-grid">
                 <label class="field">
                   <span class="field-label">Триггеры (через пробел)</span>
-                  <input type="text" bind:value={editTriggersRaw} class="mono" />
+                  <input
+                    type="text"
+                    bind:value={editTriggersRaw}
+                    class="mono"
+                    onkeydown={(e) => {
+                      if (e.key === 'Escape') cancelEdit();
+                    }}
+                  />
                 </label>
                 <label class="field">
                   <span class="field-label">Замена</span>
-                  <input type="text" bind:value={editReplacement} />
+                  <input
+                    type="text"
+                    bind:value={editReplacement}
+                    onkeydown={(e) => {
+                      if (e.key === 'Escape') cancelEdit();
+                    }}
+                  />
                 </label>
               </div>
               <div class="form-footer">

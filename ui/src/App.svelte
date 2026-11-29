@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { listen } from '@tauri-apps/api/event';
   import { RotateCcw } from 'lucide-svelte';
   import Sidebar from './components/Sidebar.svelte';
   import LayoutTyposView from './views/LayoutTyposView.svelte';
@@ -15,6 +16,7 @@
     createDefaultConfig,
     getConfig,
     getRuntimeStatus,
+    isTauriRuntime,
     saveConfig,
   } from './lib/ipc';
   import { applyTheme, initThemeListener } from './lib/theme';
@@ -60,12 +62,23 @@
     },
   };
 
-  onMount(async () => {
+  onMount(() => {
     initThemeListener();
-    const [loadedCfg, loadedStatus] = await Promise.all([getConfig(), getRuntimeStatus()]);
-    config = loadedCfg;
-    status = loadedStatus;
-    applyTheme(loadedCfg.system.theme);
+    let unlisten: (() => void) | null = null;
+    (async () => {
+      const [loadedCfg, loadedStatus] = await Promise.all([getConfig(), getRuntimeStatus()]);
+      config = loadedCfg;
+      status = loadedStatus;
+      applyTheme(loadedCfg.system.theme);
+      if (isTauriRuntime()) {
+        unlisten = await listen<KeyCraftConfig>('config-updated', (evt) => {
+          config = evt.payload;
+        });
+      }
+    })();
+    return () => {
+      unlisten?.();
+    };
   });
 
   async function handleUpdate(next: KeyCraftConfig) {

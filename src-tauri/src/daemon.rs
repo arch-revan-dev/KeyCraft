@@ -6,7 +6,7 @@ use keycraft_core_engine::{
     ActiveAppState, EngineAction, EngineInput, HotkeyConfig, Language, PinnedLayout, WordSource,
 };
 use keycraft_platform::PlatformEvent;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::{store, tray, windows_mgr, AppState};
 
@@ -303,13 +303,14 @@ pub fn start_daemon(app: AppHandle) {
                         if is_swap {
                             let layout = state.platform.current_layout();
                             run_engine_input(
+                                &app,
                                 &state,
                                 EngineInput::SwapLastSymbol { layout },
                                 &app_ctx,
                                 0,
                             );
                         } else if is_undo {
-                            run_engine_input(&state, EngineInput::UndoLast, &app_ctx, 0);
+                            run_engine_input(&app, &state, EngineInput::UndoLast, &app_ctx, 0);
                         }
                     }
                     PlatformEvent::KeyDown {
@@ -360,7 +361,7 @@ pub fn start_daemon(app: AppHandle) {
                             shift,
                             win,
                         ) {
-                            run_engine_input(&state, EngineInput::UndoLast, &app_ctx, 0);
+                            run_engine_input(&app, &state, EngineInput::UndoLast, &app_ctx, 0);
                             continue;
                         }
 
@@ -374,6 +375,7 @@ pub fn start_daemon(app: AppHandle) {
                         ) {
                             let layout = state.platform.current_layout();
                             run_engine_input(
+                                &app,
                                 &state,
                                 EngineInput::SwapLastSymbol { layout },
                                 &app_ctx,
@@ -390,7 +392,7 @@ pub fn start_daemon(app: AppHandle) {
                             shift,
                             win,
                         ) {
-                            handle_convert_hotkey(&state, &app_ctx);
+                            handle_convert_hotkey(&app, &state, &app_ctx);
                             continue;
                         }
 
@@ -402,7 +404,7 @@ pub fn start_daemon(app: AppHandle) {
                             shift,
                             win,
                         ) {
-                            handle_cycle_case_hotkey(&state, &app_ctx);
+                            handle_cycle_case_hotkey(&app, &state, &app_ctx);
                             continue;
                         }
 
@@ -451,7 +453,7 @@ pub fn start_daemon(app: AppHandle) {
                             }
                         };
 
-                        run_engine_input(&state, input, &app_ctx, 5);
+                        run_engine_input(&app, &state, input, &app_ctx, 5);
                     }
                 }
             }
@@ -460,6 +462,7 @@ pub fn start_daemon(app: AppHandle) {
 }
 
 fn run_engine_input(
+    app: &AppHandle,
     state: &AppState,
     input: EngineInput,
     app_ctx: &ActiveAppState,
@@ -482,6 +485,11 @@ fn run_engine_input(
 
     if let Some(cfg) = config_to_save {
         let _ = store::save_config(&cfg);
+        if let Ok(mut sb) = state.sandbox_engine.lock() {
+            sb.update_config(cfg.clone());
+        }
+        let _ = app.emit("config-updated", &cfg);
+        crate::logger::log_line("INFO", "auto-learned word saved to user dictionary");
     }
 
     match action {
@@ -508,7 +516,7 @@ fn run_engine_input(
     }
 }
 
-fn handle_convert_hotkey(state: &AppState, app_ctx: &ActiveAppState) {
+fn handle_convert_hotkey(app: &AppHandle, state: &AppState, app_ctx: &ActiveAppState) {
     let engine_arc = Arc::clone(&state.engine);
     let converted_selection = state
         .platform
@@ -524,11 +532,11 @@ fn handle_convert_hotkey(state: &AppState, app_ctx: &ActiveAppState) {
         .unwrap_or(false);
 
     if !converted_selection {
-        run_engine_input(state, EngineInput::ManualConvertLastWord, app_ctx, 0);
+        run_engine_input(app, state, EngineInput::ManualConvertLastWord, app_ctx, 0);
     }
 }
 
-fn handle_cycle_case_hotkey(state: &AppState, app_ctx: &ActiveAppState) {
+fn handle_cycle_case_hotkey(app: &AppHandle, state: &AppState, app_ctx: &ActiveAppState) {
     let engine_arc = Arc::clone(&state.engine);
     let cycled_selection = state
         .platform
@@ -544,7 +552,7 @@ fn handle_cycle_case_hotkey(state: &AppState, app_ctx: &ActiveAppState) {
         .unwrap_or(false);
 
     if !cycled_selection {
-        run_engine_input(state, EngineInput::ManualCycleCaseLastWord, app_ctx, 0);
+        run_engine_input(app, state, EngineInput::ManualCycleCaseLastWord, app_ctx, 0);
     }
 }
 

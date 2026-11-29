@@ -14,8 +14,8 @@ pub mod typo;
 
 pub use config::{
     AppRule, HotkeyConfig, KeyCraftConfig, Language, LayoutConfig, ListsCaseConfig, PinnedLayout,
-    ScreenshotConfig, SnippetActivation, SnippetEntry, SystemConfig, ThemeMode, TypoConfig,
-    UserWordEntry, WordSource,
+    ScreenshotConfig, ScreenshotFormat, SnippetActivation, SnippetEntry, SystemConfig, ThemeMode,
+    TypoConfig, UserWordEntry, WordSource,
 };
 pub use dictionary::Dictionary;
 pub use engine::{ActiveAppState, EngineAction, EngineInput, KeyCraftEngine};

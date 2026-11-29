@@ -6,7 +6,8 @@ use std::path::PathBuf;
 use base64::Engine as _;
 use chrono::Local;
 use keycraft_core_engine::{
-    ActiveAppState, EngineAction, EngineInput, KeyCraftConfig, Language, WordSource,
+    ActiveAppState, EngineAction, EngineInput, KeyCraftConfig, Language, ScreenshotFormat,
+    WordSource,
 };
 use keycraft_platform::{RunningAppInfo, ScreenRect};
 use serde::{Deserialize, Serialize};
@@ -39,6 +40,7 @@ pub struct CaptureMetadata {
     pub show_magnifier: bool,
     pub default_color: String,
     pub default_stroke_width: u8,
+    pub image_format: ScreenshotFormat,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -163,6 +165,18 @@ pub fn set_os_snipping_prtsc_enabled(
 }
 
 #[tauri::command]
+pub fn open_windows_keyboard_settings() -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer.exe")
+            .arg("ms-settings:easeofaccess-keyboard")
+            .spawn()
+            .map_err(|e| format!("failed to open Windows Settings: {e}"))?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
 pub fn add_dictionary_word(
     state: State<'_, AppState>,
     word: String,
@@ -257,7 +271,7 @@ pub fn get_capture_image_data_url(state: State<'_, AppState>) -> Result<String, 
         return Err("no active capture frame".to_string());
     };
     let encoded = base64::engine::general_purpose::STANDARD.encode(&cap.frame.png_bytes);
-    Ok(format!("data:image/png;base64,{encoded}"))
+    Ok(format!("data:image/bmp;base64,{encoded}"))
 }
 
 #[tauri::command]
@@ -286,16 +300,18 @@ pub fn get_capture_metadata(state: State<'_, AppState>) -> Result<CaptureMetadat
         show_magnifier: shot_cfg.show_magnifier,
         default_color: shot_cfg.default_color,
         default_stroke_width: shot_cfg.default_stroke_width,
+        image_format: shot_cfg.image_format,
     })
 }
 
-fn decode_png_data_url(png_base64: &str) -> Result<Vec<u8>, String> {
-    let clean = png_base64
-        .strip_prefix("data:image/png;base64,")
-        .unwrap_or(png_base64);
+fn decode_image_data_url(data_url: &str) -> Result<Vec<u8>, String> {
+    let clean = data_url
+        .split_once(";base64,")
+        .map(|(_, b64)| b64)
+        .unwrap_or(data_url);
     base64::engine::general_purpose::STANDARD
         .decode(clean)
-        .map_err(|e| format!("invalid base64 PNG: {e}"))
+        .map_err(|e| format!("invalid base64 image: {e}"))
 }
 
 #[tauri::command]
@@ -304,7 +320,7 @@ pub fn screenshot_copy_png(
     state: State<'_, AppState>,
     png_base64: String,
 ) -> Result<(), String> {
-    let bytes = decode_png_data_url(&png_base64)?;
+    let bytes = decode_image_data_url(&png_base64)?;
     state
         .platform
         .copy_png_to_clipboard(&bytes)
@@ -318,13 +334,19 @@ pub fn screenshot_save_png(
     app: AppHandle,
     state: State<'_, AppState>,
     png_base64: String,
+    file_base64: Option<String>,
 ) -> Result<String, String> {
-    let bytes = decode_png_data_url(&png_base64)?;
+    let png_bytes = decode_image_data_url(&png_base64)?;
     let shot_cfg = state
         .engine
         .lock()
         .map(|e| e.config().screenshot.clone())
         .unwrap_or_default();
+
+    let (ext, file_bytes) = match (shot_cfg.image_format, file_base64) {
+        (ScreenshotFormat::Jpeg, Some(jpg_b64)) => ("jpg", decode_image_data_url(&jpg_b64)?),
+        _ => ("png", png_bytes.clone()),
+    };
 
     let dir = if shot_cfg.save_dir.trim().is_empty() {
         store::default_screenshots_dir()
@@ -339,11 +361,11 @@ pub fn screenshot_save_png(
         shot_cfg.filename_pattern.trim()
     };
     let stem = Local::now().format(pattern).to_string();
-    let path = dir.join(format!("{stem}.png"));
-    fs::write(&path, &bytes).map_err(|e| format!("failed to save PNG: {e}"))?;
+    let path = dir.join(format!("{stem}.{ext}"));
+    fs::write(&path, &file_bytes).map_err(|e| format!("failed to save screenshot: {e}"))?;
 
     if shot_cfg.copy_after_save {
-        let _ = state.platform.copy_png_to_clipboard(&bytes);
+        let _ = state.platform.copy_png_to_clipboard(&png_bytes);
     }
 
     windows_mgr::close_screenshot_overlay(&app);
@@ -358,7 +380,7 @@ pub fn screenshot_pin_png(
     screen_x: i32,
     screen_y: i32,
 ) -> Result<(), String> {
-    let bytes = decode_png_data_url(&png_base64)?;
+    let bytes = decode_image_data_url(&png_base64)?;
     windows_mgr::close_screenshot_overlay(&app);
     state
         .platform

@@ -107,49 +107,93 @@
     return c;
   }
 
+  function syncCanvasScale(): { cssW: number; cssH: number } {
+    const cssW = Math.max(1, window.innerWidth);
+    const cssH = Math.max(1, window.innerHeight);
+    if (canvasEl && bgSource) {
+      const physW =
+        bgSource instanceof HTMLImageElement
+          ? bgSource.naturalWidth || meta?.width || Math.round(cssW * (window.devicePixelRatio || 1))
+          : bgSource.width;
+      const physH =
+        bgSource instanceof HTMLImageElement
+          ? bgSource.naturalHeight || meta?.height || Math.round(cssH * (window.devicePixelRatio || 1))
+          : bgSource.height;
+      if (canvasEl.width !== physW || canvasEl.height !== physH) {
+        canvasEl.width = physW;
+        canvasEl.height = physH;
+      }
+      scaleX = physW / cssW;
+      scaleY = physH / cssH;
+    }
+    return { cssW, cssH };
+  }
+
   onMount(() => {
+    let initializedMode = false;
+
+    const applyLoadedBackdrop = (m: CaptureMetadata) => {
+      const { cssW, cssH } = syncCanvasScale();
+      if (!initializedMode) {
+        initSelectionForMode(m, cssW, cssH, scaleX, scaleY);
+        initializedMode = true;
+      }
+      redraw();
+      // Re-sync one animation frame later in case Windows DPI/window resize settles right after show()
+      requestAnimationFrame(() => {
+        const next = syncCanvasScale();
+        if (m.mode === 'fullscreen' || m.mode === 'window') {
+          initSelectionForMode(m, next.cssW, next.cssH, scaleX, scaleY);
+        }
+        redraw();
+      });
+    };
+
     (async () => {
       const m = await getCaptureMetadata();
       meta = m;
       activeColor = m.default_color || '#DC2626';
       strokeWidth = m.default_stroke_width || 3;
 
-      const cssW = window.innerWidth;
-      const cssH = window.innerHeight;
-      const dpr = window.devicePixelRatio || 1;
-
       if (isTauriRuntime()) {
-        const dataUrl = await getCaptureImageDataUrl();
+        // Fast path: stream raw in-memory BMP over keycraft-capture:// with zero base64/PNG overhead
         const img = new Image();
+        img.crossOrigin = 'anonymous';
+        let usedFallback = false;
         img.onload = () => {
           bgSource = img;
-          const physW = img.naturalWidth || Math.round(cssW * dpr);
-          const physH = img.naturalHeight || Math.round(cssH * dpr);
-          if (canvasEl) {
-            canvasEl.width = physW;
-            canvasEl.height = physH;
-          }
-          scaleX = physW / Math.max(1, cssW);
-          scaleY = physH / Math.max(1, cssH);
-          initSelectionForMode(m, cssW, cssH, scaleX, scaleY);
-          redraw();
+          applyLoadedBackdrop(m);
         };
-        img.src = dataUrl || `http://keycraft-capture.localhost/frame?t=${Date.now()}`;
+        img.onerror = async () => {
+          if (usedFallback) return;
+          usedFallback = true;
+          img.crossOrigin = null;
+          const dataUrl = await getCaptureImageDataUrl();
+          if (dataUrl) img.src = dataUrl;
+        };
+        img.src = `http://keycraft-capture.localhost/frame?t=${Date.now()}`;
       } else {
+        const cssW = Math.max(1, window.innerWidth);
+        const cssH = Math.max(1, window.innerHeight);
+        const dpr = window.devicePixelRatio || 1;
         const physW = Math.round(cssW * dpr);
         const physH = Math.round(cssH * dpr);
-        if (canvasEl) {
-          canvasEl.width = physW;
-          canvasEl.height = physH;
-        }
-        scaleX = physW / Math.max(1, cssW);
-        scaleY = physH / Math.max(1, cssH);
         bgSource = createDevPreviewBackdrop(physW, physH);
+        syncCanvasScale();
         selection = { x: 96, y: 74, w: Math.min(540, cssW - 192), h: Math.min(240, cssH - 200) };
         phase = 'annotating';
         redraw();
       }
     })();
+
+    const onResize = () => {
+      if (!bgSource) return;
+      const { cssW, cssH } = syncCanvasScale();
+      if (meta && (meta.mode === 'fullscreen' || meta.mode === 'window') && annotations.length === 0) {
+        initSelectionForMode(meta, cssW, cssH, scaleX, scaleY);
+      }
+      redraw();
+    };
 
     const onKey = (e: KeyboardEvent) => {
       if (textPrompt) return;
@@ -183,7 +227,11 @@
     };
 
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener('resize', onResize);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('resize', onResize);
+    };
   });
 
   function initSelectionForMode(
@@ -445,21 +493,25 @@
     redraw();
   }
 
-  function renderExport(): string | null {
+  function renderExport(format: 'png' | 'jpeg' = 'png'): string | null {
     if (!bgSource || !selection || selection.w < 2 || selection.h < 2) return null;
-    return exportSelectionToPng(bgSource, selection, annotations, scaleX, scaleY);
+    syncCanvasScale();
+    return exportSelectionToPng(bgSource, selection, annotations, scaleX, scaleY, format);
   }
 
   async function handleCopy() {
     commitTextPrompt();
-    const png = renderExport();
+    const png = renderExport('png');
     if (png) await screenshotCopyPng(png);
   }
 
   async function handleSave() {
     commitTextPrompt();
-    const png = renderExport();
-    if (png) await screenshotSavePng(png);
+    const png = renderExport('png');
+    if (!png) return;
+    const fmt = meta?.image_format ?? 'png';
+    const fileData = fmt === 'jpeg' ? renderExport('jpeg') : null;
+    await screenshotSavePng(png, fileData);
   }
 
   async function handlePin() {
@@ -642,6 +694,8 @@
     display: block;
     width: 100%;
     height: 100%;
+    image-rendering: -webkit-optimize-contrast;
+    image-rendering: crisp-edges;
   }
 
   .dim-pill {

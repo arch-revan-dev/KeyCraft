@@ -210,6 +210,14 @@ fn default_true() -> bool {
     true
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ScreenshotFormat {
+    #[default]
+    Png,
+    Jpeg,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScreenshotConfig {
     #[serde(default = "default_true")]
@@ -220,6 +228,8 @@ pub struct ScreenshotConfig {
     pub copy_after_save: bool,
     pub default_color: String,
     pub default_stroke_width: u8,
+    #[serde(default)]
+    pub image_format: ScreenshotFormat,
 }
 
 impl Default for ScreenshotConfig {
@@ -232,6 +242,7 @@ impl Default for ScreenshotConfig {
             copy_after_save: true,
             default_color: "#DC2626".to_string(),
             default_stroke_width: 3,
+            image_format: ScreenshotFormat::Png,
         }
     }
 }

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Camera, AppWindow, Maximize } from 'lucide-svelte';
+  import { Camera, AppWindow, Maximize, ExternalLink } from 'lucide-svelte';
   import SettingGroup from '../components/SettingGroup.svelte';
   import SettingRow from '../components/SettingRow.svelte';
   import Toggle from '../components/Toggle.svelte';
@@ -8,10 +8,11 @@
   import {
     cloneConfig,
     createDefaultConfig,
+    openWindowsKeyboardSettings,
     setOsSnippingPrtScEnabled,
     triggerScreenshot,
   } from '../lib/ipc';
-  import type { KeyCraftConfig, RuntimeStatus } from '../lib/types';
+  import type { KeyCraftConfig, RuntimeStatus, ScreenshotFormat } from '../lib/types';
 
   interface Props {
     config: KeyCraftConfig;
@@ -69,19 +70,30 @@
 
     <SettingRow
       title="Отключить перехват PrintScreen в Ножницах Windows 11"
-      description="Снимает системную привязку «Клавиша Print Screen для открытия Ножниц» (HKCU\\Control Panel\\Keyboard)"
+      description="Снимает системную привязку «Клавиша Print Screen для открытия Ножниц» — убирает задержку от запуска Ножниц"
     >
-      <Toggle
-        checked={!osSnippingEnabled}
-        ariaLabel="Отключить перехват PrintScreen в Ножницах Windows 11"
-        onchange={toggleWindowsPrtScOverride}
-      />
+      <div class="win-prtsc-controls">
+        <button
+          type="button"
+          class="btn btn-ghost"
+          title="Открыть «Специальные возможности → Клавиатура» в Параметрах Windows"
+          onclick={() => openWindowsKeyboardSettings()}
+        >
+          <ExternalLink size={13} strokeWidth={1.5} />
+          Параметры Windows
+        </button>
+        <Toggle
+          checked={!osSnippingEnabled}
+          ariaLabel="Отключить перехват PrintScreen в Ножницах Windows 11"
+          onchange={toggleWindowsPrtScOverride}
+        />
+      </div>
     </SettingRow>
   </SettingGroup>
 
   {#if config.screenshot.enabled && osSnippingEnabled}
     <div class="inline-warn">
-      В Windows 11 сейчас включена системная привязка PrintScreen к Ножницам. В обычных окнах KeyCraft перехватывает PrintScreen напрямую, но для окон с правами администратора лучше выключить системный перехват тумблером выше.
+      В Windows 11 включена системная привязка PrintScreen к Ножницам — из-за этого Windows сначала запускает Ножницы, а KeyCraft их перехватывает с задержкой. Переключите тумблер выше (или отключите «Использовать клавишу Print Screen для открытия записи экрана» через кнопку «Параметры Windows»), чтобы скриншотер открывался мгновенно.
     </div>
   {:else if osToggleHint}
     <div class="inline-ok">{osToggleHint}</div>
@@ -156,7 +168,21 @@
 
   <SettingGroup title="Сохранение файлов">
     <SettingRow
-      title="Папка для PNG-снимков"
+      title="Формат сохранения"
+      description="PNG сохраняет пиксели 1:1 без потерь (чёткий текст и UI); JPEG 95% даёт меньший размер файла"
+    >
+      <SegmentedControl
+        options={[
+          { value: 'png', label: 'PNG (без потерь)' },
+          { value: 'jpeg', label: 'JPEG (95%)' },
+        ]}
+        value={config.screenshot.image_format ?? 'png'}
+        onchange={(v) => patch((c) => (c.screenshot.image_format = v as ScreenshotFormat))}
+      />
+    </SettingRow>
+
+    <SettingRow
+      title="Папка для снимков"
       description={status ? `По умолчанию: ${status.default_screenshots_dir}` : 'Оставьте пустой для Изображения\\KeyCraft'}
     >
       <input
@@ -245,6 +271,12 @@
     display: flex;
     align-items: center;
     gap: 8px;
+  }
+
+  .win-prtsc-controls {
+    display: flex;
+    align-items: center;
+    gap: 10px;
   }
 
   .swatches {
