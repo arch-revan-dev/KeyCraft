@@ -177,4 +177,12 @@ impl PlatformBackend for WindowsBackend {
     fn set_os_snipping_prtsc_enabled(&self, enabled: bool) -> PlatformResult<()> {
         autostart::set_windows_snipping_prtsc_enabled(enabled)
     }
+
+    fn hooks_active(&self) -> (bool, bool) {
+        self.hook_handle
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(hook::HookThreadHandle::hooks_active))
+            .unwrap_or((false, false))
+    }
 }

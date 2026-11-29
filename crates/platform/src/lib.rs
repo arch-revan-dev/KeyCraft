@@ -190,17 +190,84 @@ pub trait PlatformBackend: Send + Sync {
 
     /// Toggle Windows 11's `PrintScreenKeyForSnippingEnabled` setting so `PrintScreen` is freed for KeyCraft.
     fn set_os_snipping_prtsc_enabled(&self, enabled: bool) -> PlatformResult<()>;
+
+    /// Report whether low-level `(keyboard_hook_active, mouse_hook_active)` succeeded.
+    fn hooks_active(&self) -> (bool, bool) {
+        (true, true)
+    }
+}
+
+/// Control signals delivered from a secondary launch to the primary KeyCraft daemon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SingleInstanceSignal {
+    ShowSettings,
+    Quit,
+}
+
+/// Result of acquiring the per-session single-instance mutex.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SingleInstanceStatus {
+    Primary,
+    SignaledExisting,
 }
 
 /// Ensure only a single KeyCraft daemon instance runs per user session.
-pub fn acquire_single_instance_guard() -> bool {
+/// Secondary launches automatically signal the primary instance to open its Settings window.
+pub fn acquire_single_instance_guard() -> SingleInstanceStatus {
     #[cfg(target_os = "windows")]
     {
-        windows::autostart::acquire_single_instance_mutex()
+        windows::autostart::acquire_single_instance()
     }
     #[cfg(not(target_os = "windows"))]
     {
-        true
+        SingleInstanceStatus::Primary
+    }
+}
+
+/// Listen for `ShowSettings` / `Quit` signals from secondary launches (0-CPU wait thread).
+pub fn spawn_single_instance_listener<F>(on_signal: F)
+where
+    F: Fn(SingleInstanceSignal) + Send + 'static,
+{
+    #[cfg(target_os = "windows")]
+    {
+        windows::autostart::spawn_single_instance_listener(on_signal);
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = on_signal;
+    }
+}
+
+/// Refresh the OS autostart path to the current executable (with `--autostart`) if autostart is enabled.
+pub fn sync_autostart_path_if_enabled() {
+    #[cfg(target_os = "windows")]
+    {
+        windows::autostart::sync_autostart_path_if_enabled();
+    }
+}
+
+/// Returns `true` when the desktop shell (`explorer.exe`) runs at a higher integrity level than KeyCraft.
+pub fn is_lower_integrity_than_shell() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        windows::autostart::is_lower_integrity_than_shell()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
+/// Re-launch the current executable via the documented OS elevation prompt (`runas` on Windows).
+pub fn relaunch_elevated() -> PlatformResult<()> {
+    #[cfg(target_os = "windows")]
+    {
+        windows::autostart::relaunch_elevated()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Err(PlatformError::UnsupportedPlatform("relaunch_elevated"))
     }
 }
 

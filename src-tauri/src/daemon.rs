@@ -184,8 +184,16 @@ pub fn start_daemon(app: AppHandle) {
         let state = app.state::<AppState>();
         let rx = match state.platform.start_hooks() {
             Ok(rx) => rx,
-            Err(_) => return,
+            Err(e) => {
+                crate::logger::log_line("ERROR", &format!("start_hooks failed: {e}"));
+                return;
+            }
         };
+        let (kb_ok, ms_ok) = state.platform.hooks_active();
+        crate::logger::log_line(
+            if kb_ok && ms_ok { "INFO" } else { "ERROR" },
+            &format!("low-level hooks status: keyboard={kb_ok}, mouse={ms_ok}"),
+        );
         if let Ok(eng) = state.engine.lock() {
             crate::sync_platform_screenshot_hotkeys(state.platform.as_ref(), eng.config());
         }

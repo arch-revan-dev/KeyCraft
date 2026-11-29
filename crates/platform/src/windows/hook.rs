@@ -345,6 +345,8 @@ pub struct HookThreadHandle {
     running: Arc<AtomicBool>,
     prtsc_bindings: PrtScBindings,
     intercept_win_shift_s: Arc<AtomicBool>,
+    kb_hook_ok: bool,
+    ms_hook_ok: bool,
 }
 
 impl HookThreadHandle {
@@ -352,6 +354,7 @@ impl HookThreadHandle {
         let thread_id = Arc::new(AtomicU32::new(0));
         let running = Arc::new(AtomicBool::new(true));
         let prtsc_bindings: PrtScBindings = Arc::new(RwLock::new(Vec::new()));
+        let (ready_tx, ready_rx) = crossbeam_channel::bounded::<(bool, bool)>(1);
 
         let tid_clone = Arc::clone(&thread_id);
         let run_clone = Arc::clone(&running);
@@ -389,6 +392,7 @@ impl HookThreadHandle {
                         .unwrap_or_default();
                     let ms_hook = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook_proc), None, 0)
                         .unwrap_or_default();
+                    let _ = ready_tx.send((!kb_hook.is_invalid(), !ms_hook.is_invalid()));
 
                     let mut msg = MSG::default();
                     while run_clone.load(Ordering::Relaxed)
@@ -409,12 +413,22 @@ impl HookThreadHandle {
             })
             .expect("spawn low-level hook thread");
 
+        let (kb_hook_ok, ms_hook_ok) = ready_rx
+            .recv_timeout(std::time::Duration::from_millis(800))
+            .unwrap_or((false, false));
+
         Self {
             thread_id,
             running,
             prtsc_bindings,
             intercept_win_shift_s,
+            kb_hook_ok,
+            ms_hook_ok,
         }
+    }
+
+    pub fn hooks_active(&self) -> (bool, bool) {
+        (self.kb_hook_ok, self.ms_hook_ok)
     }
 
     /// Update which `PrintScreen` (`VK_SNAPSHOT`) modifier combinations should be intercepted

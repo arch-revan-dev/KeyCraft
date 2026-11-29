@@ -100,6 +100,7 @@ export interface RuntimeStatus {
   en_dict_size: number;
   autostart: boolean;
   os_snipping_prtsc_enabled: boolean;
+  elevated_mismatch: boolean;
   version: string;
   config_path: string;
   default_screenshots_dir: string;

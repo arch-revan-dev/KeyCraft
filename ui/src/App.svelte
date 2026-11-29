@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { listen } from '@tauri-apps/api/event';
-  import { RotateCcw } from 'lucide-svelte';
+  import { AlertTriangle, RotateCcw } from 'lucide-svelte';
   import Sidebar from './components/Sidebar.svelte';
   import LayoutTyposView from './views/LayoutTyposView.svelte';
   import DictionaryView from './views/DictionaryView.svelte';
@@ -17,6 +17,7 @@
     getConfig,
     getRuntimeStatus,
     isTauriRuntime,
+    relaunchElevated,
     saveConfig,
   } from './lib/ipc';
   import { applyTheme, initThemeListener } from './lib/theme';
@@ -175,6 +176,25 @@
 
     <div class="content-scroll">
       <div class="content-inner">
+        {#if status?.elevated_mismatch}
+          <div class="uipi-banner" role="alert">
+            <AlertTriangle size={15} strokeWidth={1.5} class="uipi-icon" />
+            <div class="uipi-copy">
+              <div class="uipi-title">KeyCraft запущен с пониженными правами (например, из браузера)</div>
+              <div class="uipi-desc">
+                Windows блокирует иконку в трее и перехват клавиш в других программах. Запустите файл
+                KeyCraft напрямую из Проводника или нажмите «Перезапустить».
+              </div>
+            </div>
+            <button
+              type="button"
+              class="btn btn-secondary uipi-btn"
+              onclick={() => relaunchElevated()}
+            >
+              Перезапустить
+            </button>
+          </div>
+        {/if}
         {#if activeSection === 'layout'}
           <LayoutTyposView {config} onupdate={handleUpdate} />
         {:else if activeSection === 'dictionary'}
@@ -283,5 +303,48 @@
   .content-inner {
     max-width: 620px;
     margin: 0 auto;
+  }
+
+  .uipi-banner {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 10px 12px;
+    margin-bottom: 16px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--semantic-warning, #d97706);
+    background: color-mix(in srgb, var(--semantic-warning, #d97706) 10%, transparent);
+    color: var(--text-primary);
+  }
+
+  .uipi-banner :global(.uipi-icon) {
+    color: var(--semantic-warning, #d97706);
+    flex-shrink: 0;
+    margin-top: 2px;
+  }
+
+  .uipi-copy {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .uipi-title {
+    font-size: 12.5px;
+    font-weight: 600;
+    line-height: 1.35;
+  }
+
+  .uipi-desc {
+    font-size: 11.5px;
+    color: var(--text-secondary);
+    line-height: 1.4;
+  }
+
+  .uipi-btn {
+    flex-shrink: 0;
+    align-self: center;
   }
 </style>

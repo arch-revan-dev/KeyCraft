@@ -134,12 +134,18 @@ export async function getRuntimeStatus(): Promise<RuntimeStatus> {
       en_dict_size: 50000,
       autostart: browserPreviewConfig.system.autostart,
       os_snipping_prtsc_enabled: false,
-      version: '0.1.6',
+      elevated_mismatch: false,
+      version: '0.1.13',
       config_path: 'C:\\Users\\user\\AppData\\Roaming\\KeyCraft\\config\\config.json',
       default_screenshots_dir: 'C:\\Users\\user\\Pictures\\KeyCraft',
     };
   }
   return invoke<RuntimeStatus>('get_runtime_status');
+}
+
+export async function relaunchElevated(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke<void>('relaunch_elevated');
 }
 
 export async function setOsSnippingPrtScEnabled(enabled: boolean): Promise<boolean> {

@@ -75,11 +75,43 @@ pub fn sync_platform_screenshot_hotkeys(
 
 pub fn run() {
     logger::install_panic_hook();
-    if !keycraft_platform::acquire_single_instance_guard() {
-        logger::log_line("INFO", "KeyCraft already running — exiting duplicate instance");
+
+    let launched_via_autostart = std::env::args().any(|a| a == "--autostart" || a == "--minimized");
+    let no_relaunch = std::env::args().any(|a| a == "--no-relaunch");
+
+    // If Explorer runs elevated (e.g. EnableLUA=0) and KeyCraft was launched from a sandboxed browser
+    // at Medium IL, attempt a one-shot documented `runas` relaunch so tray & hooks match the shell IL.
+    if !launched_via_autostart && !no_relaunch && keycraft_platform::is_lower_integrity_than_shell() {
+        logger::log_line(
+            "WARN",
+            "launched at lower integrity level than explorer.exe — requesting elevated relaunch",
+        );
+        if keycraft_platform::relaunch_elevated().is_ok() {
+            return;
+        }
+    }
+
+    if matches!(
+        keycraft_platform::acquire_single_instance_guard(),
+        keycraft_platform::SingleInstanceStatus::SignaledExisting
+    ) {
+        logger::log_line(
+            "INFO",
+            "KeyCraft already running — signaled primary instance to open Settings",
+        );
         return;
     }
     logger::log_line("INFO", concat!("KeyCraft v", env!("CARGO_PKG_VERSION"), " starting"));
+
+    if keycraft_platform::is_lower_integrity_than_shell() {
+        logger::log_line(
+            "WARN",
+            "running at lower integrity level than explorer.exe — Windows UIPI may block tray and hooks",
+        );
+    }
+
+    // Keep autostart pointing to the current executable with `--autostart` if user has autostart enabled
+    keycraft_platform::sync_autostart_path_if_enabled();
 
     let mut initial_cfg = store::load_config();
     let platform_box = create_platform_backend().expect("initialize platform backend");
@@ -127,6 +159,7 @@ pub fn run() {
             commands::import_config_json,
             commands::toggle_enabled,
             commands::get_runtime_status,
+            commands::relaunch_elevated,
             commands::set_os_snipping_prtsc_enabled,
             commands::open_windows_keyboard_settings,
             commands::add_dictionary_word,
@@ -148,7 +181,33 @@ pub fn run() {
                 initial_enabled,
                 initial_screenshot_enabled,
             )?;
+            logger::log_line("INFO", "tray icon created");
             daemon::start_daemon(app.handle().clone());
+
+            // Listen for secondary launches (always open Settings) or higher-IL takeover (graceful quit)
+            let app_for_signals = app.handle().clone();
+            keycraft_platform::spawn_single_instance_listener(move |sig| {
+                let app_ui = app_for_signals.clone();
+                match sig {
+                    keycraft_platform::SingleInstanceSignal::ShowSettings => {
+                        let _ = app_for_signals.run_on_main_thread(move || {
+                            let _ = windows_mgr::open_settings_window(&app_ui);
+                        });
+                    }
+                    keycraft_platform::SingleInstanceSignal::Quit => {
+                        logger::log_line(
+                            "INFO",
+                            "higher-integrity KeyCraft instance requested takeover — exiting cleanly",
+                        );
+                        app_for_signals.exit(0);
+                    }
+                }
+            });
+
+            // Manual launch ALWAYS opens the Settings window; Windows boot (`--autostart`) stays silent in tray.
+            if !launched_via_autostart {
+                let _ = windows_mgr::open_settings_window(app.handle());
+            }
             Ok(())
         })
         .build(tauri::generate_context!())

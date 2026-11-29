@@ -23,6 +23,7 @@ pub struct RuntimeStatus {
     pub en_dict_size: usize,
     pub autostart: bool,
     pub os_snipping_prtsc_enabled: bool,
+    pub elevated_mismatch: bool,
     pub version: String,
     pub config_path: String,
     pub default_screenshots_dir: String,
@@ -139,10 +140,18 @@ pub fn get_runtime_status(state: State<'_, AppState>) -> Result<RuntimeStatus, S
         en_dict_size: eng.dictionary().en_word_count(),
         autostart: state.platform.is_autostart_enabled(),
         os_snipping_prtsc_enabled: state.platform.is_os_snipping_prtsc_enabled(),
+        elevated_mismatch: keycraft_platform::is_lower_integrity_than_shell(),
         version: env!("CARGO_PKG_VERSION").to_string(),
         config_path: store::config_path().display().to_string(),
         default_screenshots_dir: store::default_screenshots_dir().display().to_string(),
     })
+}
+
+#[tauri::command]
+pub fn relaunch_elevated(app: AppHandle) -> Result<(), String> {
+    keycraft_platform::relaunch_elevated().map_err(|e| e.to_string())?;
+    app.exit(0);
+    Ok(())
 }
 
 #[tauri::command]

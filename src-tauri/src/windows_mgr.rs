@@ -20,7 +20,10 @@ pub fn open_settings_window(app: &AppHandle) -> Result<(), String> {
     if let Some(existing) = app.get_webview_window(SETTINGS_LABEL) {
         let _ = existing.unminimize();
         let _ = existing.show();
+        // Briefly toggle always-on-top so Windows 11 brings an existing window to the foreground reliably
+        let _ = existing.set_always_on_top(true);
         let _ = existing.set_focus();
+        let _ = existing.set_always_on_top(false);
         return Ok(());
     }
 
@@ -37,6 +40,8 @@ pub fn open_settings_window(app: &AppHandle) -> Result<(), String> {
             logger::log_line("ERROR", &msg);
             msg
         })?;
+
+    let _ = win.set_focus();
 
     win.on_window_event(move |event| {
         if let WindowEvent::Destroyed = event {
