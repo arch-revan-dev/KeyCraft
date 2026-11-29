@@ -126,7 +126,10 @@ impl KeyCraftEngine {
     }
 
     pub fn add_user_word(&mut self, word: &str, source: WordSource) -> bool {
-        let norm = word.trim().to_lowercase();
+        let norm = word
+            .trim()
+            .trim_matches(|c: char| !c.is_alphanumeric() && c != '-' && c != '\'')
+            .to_lowercase();
         if norm.is_empty() {
             return false;
         }
