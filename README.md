@@ -20,7 +20,7 @@
 
 Установка не требуется — утилита работает из одного автономного файла:
 
-1. Скачайте **`KeyCraft-v0.1.13-windows-x64.exe`** (или архив `KeyCraft-v0.1.13-windows-x64-portable.zip`) со страницы [Releases](https://github.com/arch-revan-dev/KeyCraft/releases/latest).
+1. Скачайте **`KeyCraft-v0.1.14-windows-x64.exe`** (или архив `KeyCraft-v0.1.14-windows-x64-portable.zip`) со страницы [Releases](https://github.com/arch-revan-dev/KeyCraft/releases/latest).
 2. Запустите `KeyCraft.exe` — сразу откроется окно **KeyCraft — Настройки**, а в системном трее появится индикатор текущей раскладки (`RU` / `EN`).
 3. Повторный запуск `KeyCraft.exe` всегда открывает и выводит на передний план окно **Настроек** (автозагрузка с Windows запускается тихо в трее с флагом `--autostart`).
 4. При закрытии окна настроек WebView2 полностью выгружается из памяти; в фоне остаётся только чистый Rust-процесс (`~4.3 МБ` Private RAM).

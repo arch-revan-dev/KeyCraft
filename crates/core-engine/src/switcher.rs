@@ -115,6 +115,27 @@ fn split_trailing_punct(word: &str) -> (&str, &str) {
     (&word[..split_at], &word[split_at..])
 }
 
+/// Split only trailing punctuation that NEVER maps to a Cyrillic letter (e.g. `!` in `pyf.!` -> `знаю!`).
+fn split_non_ru_trailing_punct(word: &str) -> (&str, &str) {
+    let mut split_at = word.len();
+    for (idx, ch) in word.char_indices().rev() {
+        if matches!(ch, '!' | '?' | ')' | '»') {
+            split_at = idx;
+        } else {
+            break;
+        }
+    }
+    (&word[..split_at], &word[split_at..])
+}
+
+/// Single-letter standalone words per language (strictly disjoint under QWERTY ↔ ЙЦУКЕН).
+fn is_valid_single_letter_word(lower: &str, lang: Language) -> bool {
+    match lang {
+        Language::Ru => matches!(lower, "а" | "в" | "и" | "к" | "о" | "с" | "у" | "я"),
+        Language::En => matches!(lower, "a" | "i"),
+    }
+}
+
 /// Analyze a completed word and decide whether to auto-switch layout and/or fix accidental CapsLock.
 #[must_use]
 pub fn evaluate_layout_switch(
@@ -160,21 +181,177 @@ pub fn evaluate_layout_switch(
         return None;
     }
 
-    // 2. If there is trailing punctuation (like `ghbdtn,` or `k.,k.`), prefer exact dictionary hits first:
+    // 2. If there is trailing punctuation (like `ghbdtn,` or `k.,k.` or `pyf.!`), prefer exact dictionary hits first:
     //    - Full token exact dictionary hit (`k.,k.` -> `люблю`) wins first.
+    //    - Non-RU-letter tail stripped (`pyf.!` -> `знаю!`) wins next.
     //    - Stripped stem exact dictionary hit (`ghbdtn` + `,` -> `привет,`) wins next.
     //    - Only if neither hits the dictionary, allow n-gram fallback on stripped stem (or full token).
     if !trailing_punct.is_empty() && !core_stripped.is_empty() {
         if let Some(decision) = try_switch_token(word, "", dict, config, false) {
             return Some(decision);
         }
+        let (partial_core, non_ru_tail) = split_non_ru_trailing_punct(word);
+        if !non_ru_tail.is_empty() && !partial_core.is_empty() && partial_core != core_stripped {
+            if let Some(decision) = try_switch_token(partial_core, non_ru_tail, dict, config, false) {
+                return Some(decision);
+            }
+        }
         if let Some(decision) = try_switch_token(core_stripped, trailing_punct, dict, config, true) {
             return Some(decision);
         }
-        return try_switch_token(word, "", dict, config, true);
+        if let Some(decision) = try_switch_token(word, "", dict, config, true) {
+            return Some(decision);
+        }
+    } else if let Some(decision) = try_switch_token(word, "", dict, config, true) {
+        return Some(decision);
     }
 
-    try_switch_token(word, "", dict, config, true)
+    // 3. Fallback for words wrapped in leading opening quotes (`«ghbdtn»`, `"ghbdtn"`).
+    //    Tried AFTER full-token checks so `"nj` -> `Это` always wins first.
+    if let Some(first) = word.chars().next() {
+        if matches!(first, '«' | '"') {
+            let rest = &word[first.len_utf8()..];
+            if !rest.is_empty() {
+                let (rest_core, rest_tail) = split_trailing_punct(rest);
+                let inner = if !rest_tail.is_empty() && !rest_core.is_empty() {
+                    try_switch_token(rest, "", dict, config, false)
+                        .or_else(|| try_switch_token(rest_core, rest_tail, dict, config, true))
+                } else {
+                    try_switch_token(rest, "", dict, config, true)
+                };
+                if let Some(mut decision) = inner {
+                    let mut wrapped = String::with_capacity(first.len_utf8() + decision.replacement.len());
+                    wrapped.push(first);
+                    wrapped.push_str(&decision.replacement);
+                    decision.replacement = wrapped;
+                    return Some(decision);
+                }
+            }
+        }
+    }
+
+    None
+}
+
+/// Retroactively convert an immediately preceding unconverted token (such as a 1-letter
+/// Russian word `F` -> `А`, `r` -> `к`, `Z` -> `Я`, `d` -> `в`, or a 1-letter EN word
+/// `Ш` -> `I`, `Ф` -> `A`, or an ambiguous short word like `dj` -> `во`) once the following
+/// word has been confirmed as a layout switch into `target_lang`.
+#[must_use]
+pub fn try_convert_prefix_token(
+    word: &str,
+    target_lang: Language,
+    dict: &Dictionary,
+    config: &LayoutConfig,
+) -> Option<String> {
+    if !config.auto_switch || word.is_empty() {
+        return None;
+    }
+
+    let (core_stripped, trailing_punct) = split_trailing_punct(word);
+    if !trailing_punct.is_empty() && !core_stripped.is_empty() {
+        if let Some(conv) = try_convert_prefix_piece(word, "", target_lang, dict, config) {
+            return Some(conv);
+        }
+        return try_convert_prefix_piece(core_stripped, trailing_punct, target_lang, dict, config);
+    }
+
+    try_convert_prefix_piece(word, "", target_lang, dict, config)
+}
+
+fn try_convert_prefix_piece(
+    token: &str,
+    keep_suffix: &str,
+    target_lang: Language,
+    dict: &Dictionary,
+    config: &LayoutConfig,
+) -> Option<String> {
+    if check_word_guards(token) != GuardVerdict::Allow {
+        return None;
+    }
+
+    let token_lower = token.to_lowercase();
+    if dict.is_user_word(&token_lower) {
+        return None;
+    }
+
+    let (ru_letters, en_letters) = script_letter_counts(token);
+    let en_ru_punct_count = token
+        .chars()
+        .filter(|&c| is_en_punct_mapping_to_ru_letter(c))
+        .count();
+
+    let source_lang = target_lang.opposite();
+    let raw_converted = match target_lang {
+        Language::Ru => {
+            if ru_letters > 0 || (en_letters == 0 && en_ru_punct_count == 0) {
+                return None;
+            }
+            if !token
+                .chars()
+                .all(|c| is_en_letter(c) || is_en_punct_mapping_to_ru_letter(c) || c == '-')
+            {
+                return None;
+            }
+            convert_en_to_ru(token)
+        }
+        Language::En => {
+            if en_letters > 0 || ru_letters == 0 {
+                return None;
+            }
+            convert_ru_to_en(token)
+        }
+    };
+
+    let conv_lower = raw_converted.to_lowercase();
+    let valid_target_chars = match target_lang {
+        Language::Ru => conv_lower.chars().all(|c| is_ru_letter(c) || c == '-'),
+        Language::En => conv_lower
+            .chars()
+            .all(|c| is_en_letter(c) || c == '\'' || c == '-'),
+    };
+    if !valid_target_chars {
+        return None;
+    }
+
+    let char_len = conv_lower.chars().count();
+    let approved = if char_len == 1 {
+        is_valid_single_letter_word(&conv_lower, target_lang)
+    } else {
+        let dst_is_user = dict.is_user_word(&conv_lower);
+        let dst_rank = dict.rank(&conv_lower, target_lang);
+        let src_rank = dict.rank(&token_lower, source_lang);
+
+        let dst_valid = if char_len == 2 {
+            dst_is_user || dst_rank.is_some_and(|r| r <= 1_500)
+        } else {
+            dst_is_user || dst_rank.is_some()
+        };
+        if !dst_valid {
+            false
+        } else if let Some(r_src) = src_rank {
+            r_src >= 500 || dst_rank.is_some_and(|r_dst| r_dst < r_src)
+        } else {
+            true
+        }
+    };
+
+    if !approved {
+        return None;
+    }
+
+    let (mut final_word, _) = if token.chars().all(|c| c.is_alphabetic()) {
+        apply_case_from(token, &raw_converted, config.fix_capslock)
+    } else {
+        let pat = detect_case_pattern(&raw_converted);
+        if config.fix_capslock && pat == CasePattern::AccidentalCapsLock {
+            (capitalize_first(&raw_converted), true)
+        } else {
+            (raw_converted, false)
+        }
+    };
+    final_word.push_str(keep_suffix);
+    Some(final_word)
 }
 
 fn try_switch_token(

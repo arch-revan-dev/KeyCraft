@@ -985,3 +985,217 @@ fn t85_auto_learn_strips_punctuation_supports_capslock_and_threshold_1() {
     assert_eq!(eng.process(EngineInput::Space { layout: Language::Ru }, &app), EngineAction::NoOp);
     assert_eq!(type_word_and_space(&mut eng, "ЧТОбы", Language::Ru), EngineAction::NoOp);
 }
+
+#[test]
+fn t86_retroactive_prefix_converts_short_words_en_and_ru() {
+    let mut eng = KeyCraftEngine::new(KeyCraftConfig::default());
+    let app = default_app();
+
+    // Exact user-reported scenarios: `F ты`, `F r этому`, `Z d этом`
+    assert_eq!(type_word_and_space(&mut eng, "F", Language::En), EngineAction::NoOp);
+    match type_word_and_space(&mut eng, "ns", Language::En) {
+        EngineAction::ReplaceText { backspace_count, text, switch_layout, .. } => {
+            assert_eq!(backspace_count, 5);
+            assert_eq!(text, "А ты ");
+            assert_eq!(switch_layout, Some(Language::Ru));
+        }
+        other => panic!("expected retroactive `А ты `, got {other:?}"),
+    }
+
+    eng.reset_buffer();
+    assert_eq!(type_word_and_space(&mut eng, "F", Language::En), EngineAction::NoOp);
+    assert_eq!(type_word_and_space(&mut eng, "r", Language::En), EngineAction::NoOp);
+    match type_word_and_space(&mut eng, "'njve", Language::En) {
+        EngineAction::ReplaceText { backspace_count, text, switch_layout, .. } => {
+            assert_eq!(backspace_count, 10);
+            assert_eq!(text, "А к этому ");
+            assert_eq!(switch_layout, Some(Language::Ru));
+        }
+        other => panic!("expected retroactive `А к этому `, got {other:?}"),
+    }
+
+    eng.reset_buffer();
+    assert_eq!(type_word_and_space(&mut eng, "Z", Language::En), EngineAction::NoOp);
+    assert_eq!(type_word_and_space(&mut eng, "d", Language::En), EngineAction::NoOp);
+    match type_word_and_space(&mut eng, "'njv", Language::En) {
+        EngineAction::ReplaceText { backspace_count, text, switch_layout, .. } => {
+            assert_eq!(backspace_count, 9);
+            assert_eq!(text, "Я в этом ");
+            assert_eq!(switch_layout, Some(Language::Ru));
+        }
+        other => panic!("expected retroactive `Я в этом `, got {other:?}"),
+    }
+
+    // Comma after 1-letter word + all remaining RU 1-letter words (`и`, `у`, `о`, `к`, `с`)
+    eng.reset_buffer();
+    assert_eq!(type_word_and_space(&mut eng, "F,", Language::En), EngineAction::NoOp);
+    assert_replaced(type_word_and_space(&mut eng, "ns", Language::En), "А, ты ");
+
+    eng.reset_buffer();
+    assert_eq!(type_word_and_space(&mut eng, "Z", Language::En), EngineAction::NoOp);
+    assert_eq!(type_word_and_space(&mut eng, "b", Language::En), EngineAction::NoOp);
+    assert_replaced(type_word_and_space(&mut eng, "ns", Language::En), "Я и ты ");
+
+    eng.reset_buffer();
+    assert_eq!(type_word_and_space(&mut eng, "F", Language::En), EngineAction::NoOp);
+    assert_eq!(type_word_and_space(&mut eng, "e", Language::En), EngineAction::NoOp);
+    assert_replaced(type_word_and_space(&mut eng, "yfc", Language::En), "А у нас ");
+
+    eng.reset_buffer();
+    assert_eq!(type_word_and_space(&mut eng, "J", Language::En), EngineAction::NoOp);
+    assert_replaced(type_word_and_space(&mut eng, "xtv", Language::En), "О чем ");
+
+    eng.reset_buffer();
+    assert_eq!(type_word_and_space(&mut eng, "Z", Language::En), EngineAction::NoOp);
+    assert_eq!(type_word_and_space(&mut eng, "c", Language::En), EngineAction::NoOp);
+    assert_replaced(type_word_and_space(&mut eng, "nj,jq", Language::En), "Я с тобой ");
+
+    // 2-letter ambiguous prefix (`Dj` -> `Во`) and `Z yt pyf.` (`Я не знаю`)
+    eng.reset_buffer();
+    let dj_act = type_word_and_space(&mut eng, "Dj", Language::En);
+    if dj_act == EngineAction::NoOp {
+        assert_replaced(type_word_and_space(&mut eng, "ldjht", Language::En), "Во дворе ");
+    } else {
+        assert_replaced(dj_act, "Во ");
+    }
+    eng.reset_buffer();
+    assert_eq!(type_word_and_space(&mut eng, "Z", Language::En), EngineAction::NoOp);
+    let yt_act = type_word_and_space(&mut eng, "yt", Language::En);
+    if yt_act == EngineAction::NoOp {
+        assert_replaced(type_word_and_space(&mut eng, "pyf.", Language::En), "Я не знаю ");
+    } else {
+        assert_replaced(yt_act, "Я не ");
+    }
+
+    // RU -> EN single-letter prefixes (`Ш` -> `I`, `Ф` -> `A`) and ambiguous `Рук` -> `Her`
+    eng.reset_buffer();
+    assert_eq!(type_word_and_space(&mut eng, "Ш", Language::Ru), EngineAction::NoOp);
+    assert_replaced(type_word_and_space(&mut eng, "ерштл", Language::Ru), "I think ");
+
+    eng.reset_buffer();
+    assert_eq!(type_word_and_space(&mut eng, "Ф", Language::Ru), EngineAction::NoOp);
+    assert_replaced(type_word_and_space(&mut eng, "ишп", Language::Ru), "A big ");
+
+    eng.reset_buffer();
+    assert_eq!(type_word_and_space(&mut eng, "Рук", Language::Ru), EngineAction::NoOp);
+    assert_replaced(type_word_and_space(&mut eng, "рщгыу", Language::Ru), "Her house ");
+
+    // Backspace inside the current word keeps pending_prefix intact (`F r 'njg<BS>ve `)
+    eng.reset_buffer();
+    assert_eq!(type_word_and_space(&mut eng, "F", Language::En), EngineAction::NoOp);
+    assert_eq!(type_word_and_space(&mut eng, "r", Language::En), EngineAction::NoOp);
+    for ch in "'njg".chars() {
+        assert_eq!(eng.process(EngineInput::Char { ch, layout: Language::En }, &app), EngineAction::NoOp);
+    }
+    assert_eq!(eng.process(EngineInput::Backspace, &app), EngineAction::NoOp);
+    for ch in "ve".chars() {
+        assert_eq!(eng.process(EngineInput::Char { ch, layout: Language::En }, &app), EngineAction::NoOp);
+    }
+    assert_replaced(eng.process(EngineInput::Space { layout: Language::En }, &app), "А к этому ");
+}
+
+#[test]
+fn t87_retroactive_prefix_zero_false_positives_and_clean_undo() {
+    let mut cfg = KeyCraftConfig::default();
+    cfg.layout.undo_on_backspace = true;
+    cfg.layout.auto_learn_threshold = 1;
+    let mut eng = KeyCraftEngine::new(cfg);
+    let app = default_app();
+
+    // Valid source-language tokens before a switched word must NOT be retroactively corrupted
+    for (prefix, trigger, expected) in [
+        ("a", "ghbdtn", "привет "),
+        ("I", "ghbdtn", "привет "),
+        ("in", "ghbdtn", "привет "),
+        ("React", "ghbdtn", "привет "),
+    ] {
+        eng.reset_buffer();
+        assert_eq!(type_word_and_space(&mut eng, prefix, Language::En), EngineAction::NoOp);
+        match type_word_and_space(&mut eng, trigger, Language::En) {
+            EngineAction::ReplaceText { backspace_count, text, .. } => {
+                assert_eq!(backspace_count, trigger.chars().count() + 1, "prefix `{prefix}` was falsely consumed");
+                assert_eq!(text, expected);
+            }
+            other => panic!("expected single-word switch for `{prefix} {trigger}`, got {other:?}"),
+        }
+    }
+
+    for prefix in ["я", "в", "и", "а", "привет"] {
+        eng.reset_buffer();
+        assert_eq!(type_word_and_space(&mut eng, prefix, Language::Ru), EngineAction::NoOp);
+        match type_word_and_space(&mut eng, "руддщ", Language::Ru) {
+            EngineAction::ReplaceText { backspace_count, text, .. } => {
+                assert_eq!(backspace_count, 6, "RU prefix `{prefix}` was falsely consumed");
+                assert_eq!(text, "hello ");
+            }
+            other => panic!("expected single-word switch for `{prefix} руддщ`, got {other:?}"),
+        }
+    }
+
+    // Undo (double-Backspace) of retroactive switch restores full phrase and auto-learns triggering word
+    eng.reset_buffer();
+    assert_eq!(type_word_and_space(&mut eng, "F", Language::En), EngineAction::NoOp);
+    assert_eq!(type_word_and_space(&mut eng, "r", Language::En), EngineAction::NoOp);
+    assert_replaced(type_word_and_space(&mut eng, "'njve", Language::En), "А к этому ");
+    assert_eq!(eng.process(EngineInput::Backspace, &app), EngineAction::NoOp);
+    match eng.process(EngineInput::Backspace, &app) {
+        EngineAction::ReplaceText { backspace_count, text, auto_learned_word, .. } => {
+            assert_eq!(backspace_count, "А к этому".chars().count() - 1);
+            assert_eq!(text, "F r 'njve");
+            assert_eq!(auto_learned_word.as_deref(), Some("njve"));
+        }
+        other => panic!("expected retroactive undo, got {other:?}"),
+    }
+    // Pressing Space immediately after restore must NOT re-trigger switch
+    assert_eq!(eng.process(EngineInput::Space { layout: Language::En }, &app), EngineAction::NoOp);
+}
+
+#[test]
+fn t88_ru_punct_letters_with_trailing_exclamation_and_quotes() {
+    let mut eng = KeyCraftEngine::new(KeyCraftConfig::default());
+    assert_replaced(type_word_and_space(&mut eng, "pyf.!", Language::En), "знаю! ");
+    // Immediately after `!`, auto-capitalization turns `люблю!` into `Люблю!`
+    assert_replaced(type_word_and_space(&mut eng, "k.,k.!", Language::En), "Люблю! ");
+    eng.reset_buffer();
+    assert_replaced(type_word_and_space(&mut eng, "k.,k.!", Language::En), "люблю! ");
+    eng.reset_buffer();
+    assert_replaced(type_word_and_space(&mut eng, "«ghbdtn»", Language::En), "«привет» ");
+    eng.reset_buffer();
+    assert_replaced(type_word_and_space(&mut eng, "\"nj", Language::En), "Это ");
+}
+
+#[test]
+fn t89_always_capitalize_first_word_option() {
+    let app = default_app();
+
+    // Default config keeps `always_capitalize_first == false`
+    let default_cfg = KeyCraftConfig::default();
+    assert!(!default_cfg.lists_case.always_capitalize_first);
+    let mut eng_default = KeyCraftEngine::new(default_cfg);
+    assert_eq!(type_word_and_space(&mut eng_default, "привет", Language::Ru), EngineAction::NoOp);
+
+    // Enabled: capitalizes first word on launch, after ResetContext/reset_buffer, and after clearing line
+    let mut cfg = KeyCraftConfig::default();
+    cfg.lists_case.always_capitalize_first = true;
+    let mut eng = KeyCraftEngine::new(cfg);
+
+    assert_replaced(type_word_and_space(&mut eng, "привет", Language::Ru), "Привет ");
+    // Second word stays lowercase
+    assert_eq!(type_word_and_space(&mut eng, "мир", Language::Ru), EngineAction::NoOp);
+
+    // Clicking / switching focus re-arms first-letter capitalization
+    assert_eq!(eng.process(EngineInput::ResetContext, &app), EngineAction::NoOp);
+    assert_replaced(type_word_and_space(&mut eng, "ghbdtn", Language::En), "Привет ");
+
+    // Combines cleanly with retroactive prefix (`z d 'njv` -> `Z` then `Я в этом`)
+    eng.reset_buffer();
+    assert_replaced(type_word_and_space(&mut eng, "z", Language::En), "Z ");
+    assert_eq!(type_word_and_space(&mut eng, "d", Language::En), EngineAction::NoOp);
+    assert_replaced(type_word_and_space(&mut eng, "'njv", Language::En), "Я в этом ");
+
+    // Still protects URLs and code identifiers from forced capitalization
+    eng.reset_buffer();
+    assert_eq!(type_word_and_space(&mut eng, "https://example.com", Language::En), EngineAction::NoOp);
+    eng.reset_buffer();
+    assert_eq!(type_word_and_space(&mut eng, "myVariable", Language::En), EngineAction::NoOp);
+}

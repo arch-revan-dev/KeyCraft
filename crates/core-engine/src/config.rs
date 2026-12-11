@@ -109,6 +109,8 @@ impl Default for TypoConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListsCaseConfig {
     pub auto_capitalize_sentences: bool,
+    #[serde(default)]
+    pub always_capitalize_first: bool,
     pub smart_lists: bool,
 }
 
@@ -116,6 +118,7 @@ impl Default for ListsCaseConfig {
     fn default() -> Self {
         Self {
             auto_capitalize_sentences: true,
+            always_capitalize_first: false,
             smart_lists: true,
         }
     }

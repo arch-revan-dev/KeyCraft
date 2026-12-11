@@ -43,6 +43,17 @@
         onchange={(v) => patch((c) => (c.lists_case.auto_capitalize_sentences = v))}
       />
     </SettingRow>
+
+    <SettingRow
+      title="Первая буква всегда заглавная"
+      description="Делает заглавной первую букву самого первого слова после клика, смены окна или начала ввода в новом поле"
+    >
+      <Toggle
+        checked={config.lists_case.always_capitalize_first}
+        ariaLabel="Первая буква всегда заглавная"
+        onchange={(v) => patch((c) => (c.lists_case.always_capitalize_first = v))}
+      />
+    </SettingRow>
   </SettingGroup>
 
   <SettingGroup title="Умные списки">

@@ -1,3 +1,7 @@
+---
+trigger: model_decision
+description: KeyCraft UI and Svelte design contract (tokens, colors, typography, anti-slop rules). Apply only when creating or editing frontend UI in ui/.
+---
 # KeyCraft — Anti-Slop Design Contract
 
 KeyCraft is a precision desktop utility engineered to the craft standards of **Linear, Raycast, Things 3, and native macOS / Windows 11 Fluent Settings**. Every screen, modal, control, and micro-interaction MUST obey this contract.

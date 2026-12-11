@@ -30,7 +30,9 @@ pub struct CorrectionHistory {
 }
 
 fn normalize_learn_key(word: &str) -> String {
-    word.trim()
+    let last_token = word.split_whitespace().last().unwrap_or(word);
+    last_token
+        .trim()
         .trim_matches(|c: char| {
             matches!(
                 c,

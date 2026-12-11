@@ -31,6 +31,7 @@ export function createDefaultConfig(): KeyCraftConfig {
     },
     lists_case: {
       auto_capitalize_sentences: true,
+      always_capitalize_first: false,
       smart_lists: true,
     },
     snippets: [
@@ -135,7 +136,7 @@ export async function getRuntimeStatus(): Promise<RuntimeStatus> {
       autostart: browserPreviewConfig.system.autostart,
       os_snipping_prtsc_enabled: false,
       elevated_mismatch: false,
-      version: '0.1.13',
+      version: '0.1.14',
       config_path: 'C:\\Users\\user\\AppData\\Roaming\\KeyCraft\\config\\config.json',
       default_screenshots_dir: 'C:\\Users\\user\\Pictures\\KeyCraft',
     };

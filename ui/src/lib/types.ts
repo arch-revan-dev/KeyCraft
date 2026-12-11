@@ -22,6 +22,7 @@ export interface TypoConfig {
 
 export interface ListsCaseConfig {
   auto_capitalize_sentences: boolean;
+  always_capitalize_first: boolean;
   smart_lists: boolean;
 }
 
