@@ -435,9 +435,14 @@ mod tests {
 
     #[test]
     fn sha256_hex_matches_known_vector() {
+        // Official NIST FIPS 180-4 test vectors for "" and "abc"
         assert_eq!(
-            sha256_hex(b"keycraft"),
-            "7226d3540d797378202f7002b2a58c39b59445224c640d23c1b027b47d3d8556"
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
     }
 }
