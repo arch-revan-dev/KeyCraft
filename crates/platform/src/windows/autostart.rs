@@ -205,6 +205,8 @@ const EVENT_MODIFY_STATE: u32 = 0x0002;
 const SYNCHRONIZE: u32 = 0x0010_0000;
 const INFINITE: u32 = 0xFFFF_FFFF;
 
+static MUTEX_HANDLE: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+static HIGH_MARKER_HANDLE: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 static SHOW_EVENT_HANDLE: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 static QUIT_EVENT_HANDLE: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 
@@ -492,14 +494,33 @@ pub fn acquire_single_instance() -> crate::SingleInstanceStatus {
         }
 
         // We are Primary: keep mutex handle open for process lifetime; register control events.
+        MUTEX_HANDLE.store(handle, std::sync::atomic::Ordering::SeqCst);
         if is_process_high_integrity() {
-            let _ = create_event_with_optional_medium_signal(HIGH_MARKER_NAME, true, true);
+            let high_ev = create_event_with_optional_medium_signal(HIGH_MARKER_NAME, true, true);
+            HIGH_MARKER_HANDLE.store(high_ev, std::sync::atomic::Ordering::SeqCst);
         }
         let show_ev = create_event_with_optional_medium_signal(SHOW_EVENT_NAME, false, true);
         let quit_ev = create_event_with_optional_medium_signal(QUIT_EVENT_NAME, true, false);
         SHOW_EVENT_HANDLE.store(show_ev, std::sync::atomic::Ordering::SeqCst);
         QUIT_EVENT_HANDLE.store(quit_ev, std::sync::atomic::Ordering::SeqCst);
         crate::SingleInstanceStatus::Primary
+    }
+}
+
+/// Release the single-instance mutex and control event handles right before spawning an updated binary.
+pub fn release_single_instance() {
+    unsafe {
+        for slot in [
+            &MUTEX_HANDLE,
+            &HIGH_MARKER_HANDLE,
+            &SHOW_EVENT_HANDLE,
+            &QUIT_EVENT_HANDLE,
+        ] {
+            let h = slot.swap(0, std::sync::atomic::Ordering::SeqCst);
+            if h != 0 {
+                let _ = CloseHandle(h);
+            }
+        }
     }
 }
 

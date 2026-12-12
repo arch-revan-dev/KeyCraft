@@ -259,6 +259,8 @@ pub struct SystemConfig {
     pub autostart: bool,
     pub show_caret_badge: bool,
     pub caret_badge_duration_ms: u32,
+    #[serde(default = "default_true")]
+    pub auto_update: bool,
 }
 
 impl Default for SystemConfig {
@@ -268,6 +270,7 @@ impl Default for SystemConfig {
             autostart: false,
             show_caret_badge: true,
             caret_badge_duration_ms: 700,
+            auto_update: true,
         }
     }
 }

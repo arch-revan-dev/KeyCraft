@@ -26,3 +26,4 @@ tiny-skia.workspace = true
 crossbeam-channel.workspace = true
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+sha2 = "0.10"

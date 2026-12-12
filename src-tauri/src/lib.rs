@@ -6,6 +6,7 @@ mod daemon;
 mod logger;
 mod store;
 mod tray;
+mod updater;
 mod windows_mgr;
 
 use std::sync::{Arc, Mutex};
@@ -24,6 +25,7 @@ pub struct AppState {
     pub sandbox_engine: Arc<Mutex<KeyCraftEngine>>,
     pub platform: Arc<dyn PlatformBackend>,
     pub pending_capture: Arc<Mutex<Option<PendingCapture>>>,
+    pub update_info: Arc<Mutex<updater::UpdateInfo>>,
 }
 
 pub fn toggle_enabled_from_backend(app: &AppHandle) {
@@ -78,6 +80,10 @@ pub fn run() {
 
     let launched_via_autostart = std::env::args().any(|a| a == "--autostart" || a == "--minimized");
     let no_relaunch = std::env::args().any(|a| a == "--no-relaunch");
+    let after_update = std::env::args().any(|a| a == "--after-update");
+
+    // Clean up any leftover `.old`/`.new` binary from a completed self-update in the background.
+    keycraft_platform::cleanup_old_update_files();
 
     // If Explorer runs elevated (e.g. EnableLUA=0) and KeyCraft was launched from a sandboxed browser
     // at Medium IL, attempt a one-shot documented `runas` relaunch so tray & hooks match the shell IL.
@@ -91,8 +97,28 @@ pub fn run() {
         }
     }
 
+    // When restarting right after self-update, briefly wait if the exiting previous instance is still shutting down.
+    let mut instance_status = keycraft_platform::acquire_single_instance_guard();
+    if after_update
+        && matches!(
+            instance_status,
+            keycraft_platform::SingleInstanceStatus::SignaledExisting
+        )
+    {
+        for _ in 0..30 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            instance_status = keycraft_platform::acquire_single_instance_guard();
+            if matches!(
+                instance_status,
+                keycraft_platform::SingleInstanceStatus::Primary
+            ) {
+                break;
+            }
+        }
+    }
+
     if matches!(
-        keycraft_platform::acquire_single_instance_guard(),
+        instance_status,
         keycraft_platform::SingleInstanceStatus::SignaledExisting
     ) {
         logger::log_line(
@@ -125,6 +151,8 @@ pub fn run() {
     let engine = Arc::new(Mutex::new(KeyCraftEngine::new(initial_cfg.clone())));
     let sandbox_engine = Arc::new(Mutex::new(KeyCraftEngine::new(initial_cfg)));
     let pending_capture: Arc<Mutex<Option<PendingCapture>>> = Arc::new(Mutex::new(None));
+    let update_info: Arc<Mutex<updater::UpdateInfo>> =
+        Arc::new(Mutex::new(updater::UpdateInfo::idle()));
 
     let capture_for_proto = Arc::clone(&pending_capture);
 
@@ -134,6 +162,7 @@ pub fn run() {
             sandbox_engine,
             platform: Arc::clone(&platform),
             pending_capture,
+            update_info,
         })
         // Zero-disk, zero-network custom URI protocol streaming the in-memory screenshot PNG to the overlay
         .register_uri_scheme_protocol("keycraft-capture", move |_ctx, _req| {
@@ -160,6 +189,9 @@ pub fn run() {
             commands::toggle_enabled,
             commands::get_runtime_status,
             commands::relaunch_elevated,
+            commands::get_update_status,
+            commands::check_for_update,
+            commands::install_update,
             commands::set_os_snipping_prtsc_enabled,
             commands::open_windows_keyboard_settings,
             commands::add_dictionary_word,
@@ -183,6 +215,7 @@ pub fn run() {
             )?;
             logger::log_line("INFO", "tray icon created");
             daemon::start_daemon(app.handle().clone());
+            updater::spawn_background_updater(app.handle().clone());
 
             // Listen for secondary launches (always open Settings) or higher-IL takeover (graceful quit)
             let app_for_signals = app.handle().clone();

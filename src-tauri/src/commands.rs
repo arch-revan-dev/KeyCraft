@@ -11,7 +11,7 @@ use keycraft_core_engine::{
 };
 use keycraft_platform::{RunningAppInfo, ScreenRect};
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::{store, tray, windows_mgr, AppState};
 
@@ -152,6 +152,52 @@ pub fn relaunch_elevated(app: AppHandle) -> Result<(), String> {
     keycraft_platform::relaunch_elevated().map_err(|e| e.to_string())?;
     app.exit(0);
     Ok(())
+}
+
+#[tauri::command]
+pub fn get_update_status(state: State<'_, AppState>) -> Result<crate::updater::UpdateInfo, String> {
+    let info = state.update_info.lock().map_err(|_| "update lock poisoned")?;
+    Ok(info.clone())
+}
+
+#[tauri::command]
+pub async fn check_for_update(app: AppHandle) -> Result<crate::updater::UpdateInfo, String> {
+    let res = tauri::async_runtime::spawn_blocking(crate::updater::check_for_update)
+        .await
+        .map_err(|e| format!("ошибка фоновой задачи: {e}"))?;
+    match res {
+        Ok(info) => {
+            if let Ok(mut guard) = app.state::<AppState>().update_info.lock() {
+                *guard = info.clone();
+            }
+            let _ = app.emit("update-status", &info);
+            Ok(info)
+        }
+        Err(e) => {
+            let mut info = crate::updater::UpdateInfo::idle();
+            info.status = "error".to_string();
+            info.message = Some(e.clone());
+            if let Ok(mut guard) = app.state::<AppState>().update_info.lock() {
+                *guard = info.clone();
+            }
+            let _ = app.emit("update-status", &info);
+            Err(e)
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn install_update(app: AppHandle) -> Result<(), String> {
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let info = crate::updater::check_for_update()?;
+        if !info.update_available {
+            return Err("обновление не требуется — установлена последняя версия".to_string());
+        }
+        crate::updater::download_and_install_update(&app_clone, &info, false)
+    })
+    .await
+    .map_err(|e| format!("ошибка фоновой задачи: {e}"))?
 }
 
 #[tauri::command]

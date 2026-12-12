@@ -79,6 +79,21 @@ export interface SystemConfig {
   autostart: boolean;
   show_caret_badge: boolean;
   caret_badge_duration_ms: number;
+  auto_update: boolean;
+}
+
+export interface UpdateInfo {
+  current_version: string;
+  latest_version: string | null;
+  update_available: boolean;
+  release_url: string | null;
+  download_url: string | null;
+  sha256_url: string | null;
+  asset_name: string | null;
+  asset_size: number | null;
+  notes: string | null;
+  status: string;
+  message: string | null;
 }
 
 export interface KeyCraftConfig {

@@ -7,6 +7,7 @@ pub mod clipboard;
 pub mod focus;
 pub mod hook;
 pub mod hotkeys;
+pub mod http;
 pub mod injector;
 pub mod pin_window;
 

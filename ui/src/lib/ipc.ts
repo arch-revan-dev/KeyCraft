@@ -6,6 +6,7 @@ import type {
   RunningAppInfo,
   RuntimeStatus,
   SandboxInputDto,
+  UpdateInfo,
 } from './types';
 
 export function isTauriRuntime(): boolean {
@@ -80,6 +81,7 @@ export function createDefaultConfig(): KeyCraftConfig {
       autostart: false,
       show_caret_badge: true,
       caret_badge_duration_ms: 700,
+      auto_update: true,
     },
   };
 }
@@ -137,7 +139,7 @@ export async function getRuntimeStatus(): Promise<RuntimeStatus> {
       autostart: browserPreviewConfig.system.autostart,
       os_snipping_prtsc_enabled: false,
       elevated_mismatch: false,
-      version: '0.1.15',
+      version: '0.1.16',
       config_path: 'C:\\Users\\user\\AppData\\Roaming\\KeyCraft\\config\\config.json',
       default_screenshots_dir: 'C:\\Users\\user\\Pictures\\KeyCraft',
     };
@@ -148,6 +150,49 @@ export async function getRuntimeStatus(): Promise<RuntimeStatus> {
 export async function relaunchElevated(): Promise<void> {
   if (!isTauriRuntime()) return;
   await invoke<void>('relaunch_elevated');
+}
+
+export async function getUpdateStatus(): Promise<UpdateInfo> {
+  if (!isTauriRuntime()) {
+    return {
+      current_version: '0.1.16',
+      latest_version: null,
+      update_available: false,
+      release_url: null,
+      download_url: null,
+      sha256_url: null,
+      asset_name: null,
+      asset_size: null,
+      notes: null,
+      status: 'idle',
+      message: null,
+    };
+  }
+  return invoke<UpdateInfo>('get_update_status');
+}
+
+export async function checkForUpdate(): Promise<UpdateInfo> {
+  if (!isTauriRuntime()) {
+    return {
+      current_version: '0.1.16',
+      latest_version: '0.1.16',
+      update_available: false,
+      release_url: 'https://github.com/arch-revan-dev/KeyCraft/releases',
+      download_url: null,
+      sha256_url: null,
+      asset_name: null,
+      asset_size: null,
+      notes: null,
+      status: 'up_to_date',
+      message: 'Установлена последняя версия',
+    };
+  }
+  return invoke<UpdateInfo>('check_for_update');
+}
+
+export async function installUpdate(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke<void>('install_update');
 }
 
 export async function setOsSnippingPrtScEnabled(enabled: boolean): Promise<boolean> {

@@ -239,6 +239,56 @@ where
     }
 }
 
+/// Release the single-instance mutex before spawning an updated binary.
+pub fn release_single_instance_guard() {
+    #[cfg(target_os = "windows")]
+    {
+        windows::autostart::release_single_instance();
+    }
+}
+
+/// Perform an HTTPS GET request using the native OS HTTP stack (WinHTTP on Windows).
+pub fn https_get_bytes(
+    url: &str,
+    max_bytes: usize,
+    accept_header: Option<&str>,
+    user_agent: &str,
+) -> PlatformResult<Vec<u8>> {
+    #[cfg(target_os = "windows")]
+    {
+        windows::http::https_get_bytes(url, max_bytes, accept_header, user_agent)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (url, max_bytes, accept_header, user_agent);
+        Err(PlatformError::UnsupportedPlatform("https_get_bytes"))
+    }
+}
+
+/// Atomically replace the running executable with verified bytes and spawn the new binary.
+pub fn replace_current_exe_and_spawn(
+    new_exe_bytes: &[u8],
+    silent_restart: bool,
+) -> PlatformResult<()> {
+    #[cfg(target_os = "windows")]
+    {
+        windows::http::replace_current_exe_and_spawn(new_exe_bytes, silent_restart)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (new_exe_bytes, silent_restart);
+        Err(PlatformError::UnsupportedPlatform("replace_current_exe_and_spawn"))
+    }
+}
+
+/// Remove leftover `.old`/`.new` update files from a previous self-update.
+pub fn cleanup_old_update_files() {
+    #[cfg(target_os = "windows")]
+    {
+        windows::http::cleanup_old_update_files();
+    }
+}
+
 /// Refresh the OS autostart path to the current executable (with `--autostart`) if autostart is enabled.
 pub fn sync_autostart_path_if_enabled() {
     #[cfg(target_os = "windows")]

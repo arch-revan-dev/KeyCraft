@@ -1,19 +1,31 @@
 <script lang="ts">
-  import { Download, Upload, RotateCcw, Eraser } from 'lucide-svelte';
+  import { onMount } from 'svelte';
+  import { listen } from '@tauri-apps/api/event';
+  import { Download, Upload, RotateCcw, Eraser, RefreshCw } from 'lucide-svelte';
   import SettingGroup from '../components/SettingGroup.svelte';
   import SettingRow from '../components/SettingRow.svelte';
   import Toggle from '../components/Toggle.svelte';
   import SegmentedControl from '../components/SegmentedControl.svelte';
   import {
+    checkForUpdate,
     cloneConfig,
     exportConfigJson,
+    getUpdateStatus,
     importConfigJson,
+    installUpdate,
     isTauriRuntime,
     resetConfig,
     sandboxProcessEvent,
     sandboxReset,
   } from '../lib/ipc';
-  import type { EngineAction, KeyCraftConfig, Language, RuntimeStatus, ThemeMode } from '../lib/types';
+  import type {
+    EngineAction,
+    KeyCraftConfig,
+    Language,
+    RuntimeStatus,
+    ThemeMode,
+    UpdateInfo,
+  } from '../lib/types';
 
   interface Props {
     config: KeyCraftConfig;
@@ -33,9 +45,33 @@
   let sandboxLayout = $state<Language>('en');
   let trace = $state<TraceItem[]>([]);
   let importStatus = $state('');
+  let updateInfo = $state<UpdateInfo | null>(null);
+  let updateBusy = $state(false);
   let fileInput: HTMLInputElement | null = null;
   let traceSeq = 0;
   let eventQueue: Promise<void> = Promise.resolve();
+
+  onMount(() => {
+    let unlisten: (() => void) | null = null;
+    (async () => {
+      try {
+        updateInfo = await getUpdateStatus();
+      } catch {
+        // ignore preview errors
+      }
+      if (isTauriRuntime()) {
+        unlisten = await listen<UpdateInfo>('update-status', (evt) => {
+          updateInfo = evt.payload;
+          if (evt.payload.status !== 'downloading' && evt.payload.status !== 'installing') {
+            updateBusy = false;
+          }
+        });
+      }
+    })();
+    return () => {
+      unlisten?.();
+    };
+  });
 
   function enqueueSandbox(task: () => Promise<void>) {
     eventQueue = eventQueue.then(task).catch(() => {});
@@ -207,6 +243,53 @@
     onupdate(fresh);
     importStatus = 'Настройки сброшены к исходным значениям';
   }
+
+  async function handleCheckUpdate() {
+    updateBusy = true;
+    try {
+      updateInfo = await checkForUpdate();
+    } catch (err) {
+      updateInfo = {
+        current_version: status?.version ?? '0.1.16',
+        latest_version: null,
+        update_available: false,
+        release_url: null,
+        download_url: null,
+        sha256_url: null,
+        asset_name: null,
+        asset_size: null,
+        notes: null,
+        status: 'error',
+        message: err instanceof Error ? err.message : String(err),
+      };
+    } finally {
+      updateBusy = false;
+    }
+  }
+
+  async function handleInstallUpdate() {
+    updateBusy = true;
+    try {
+      await installUpdate();
+    } catch (err) {
+      updateInfo = {
+        ...(updateInfo ?? {
+          current_version: status?.version ?? '0.1.16',
+          latest_version: null,
+          update_available: false,
+          release_url: null,
+          download_url: null,
+          sha256_url: null,
+          asset_name: null,
+          asset_size: null,
+          notes: null,
+        }),
+        status: 'error',
+        message: err instanceof Error ? err.message : String(err),
+      };
+      updateBusy = false;
+    }
+  }
 </script>
 
 <div class="view-stack">
@@ -280,6 +363,37 @@
     </SettingRow>
   </SettingGroup>
 
+  <SettingGroup title="Обновления с GitHub">
+    <SettingRow
+      title="Автоматически обновлять с GitHub"
+      description="Проверяет GitHub Releases в фоне, сверяет контрольную сумму SHA-256 и устанавливает новую версию без ручного скачивания"
+    >
+      <Toggle
+        checked={config.system.auto_update}
+        ariaLabel="Автоматически обновлять с GitHub"
+        onchange={(v) => patch((c) => (c.system.auto_update = v))}
+      />
+    </SettingRow>
+
+    <SettingRow
+      title={`Версия KeyCraft: v${status?.version ?? updateInfo?.current_version ?? '0.1.16'}`}
+      description={updateInfo?.message ?? 'Проверка обновлений выполняется только с GitHub Releases (телеметрия отсутствует)'}
+    >
+      <div class="row-btns">
+        <button type="button" class="btn" disabled={updateBusy} onclick={handleCheckUpdate}>
+          <RefreshCw size={13} strokeWidth={1.5} />
+          {updateBusy ? 'Проверка…' : 'Проверить'}
+        </button>
+        {#if updateInfo?.update_available && updateInfo.latest_version}
+          <button type="button" class="btn btn-primary" disabled={updateBusy} onclick={handleInstallUpdate}>
+            <Download size={13} strokeWidth={1.5} />
+            Обновить до v{updateInfo.latest_version}
+          </button>
+        {/if}
+      </div>
+    </SettingRow>
+  </SettingGroup>
+
   <SettingGroup title="Конфигурация и офлайн-индекс">
     <SettingRow
       title="Экспорт и импорт всех настроек"
@@ -313,7 +427,11 @@
         Словарь FST: {status?.ru_dict_size.toLocaleString('ru-RU') ?? '50 000'} RU ·
         {status?.en_dict_size.toLocaleString('ru-RU') ?? '50 000'} EN
       </span>
-      <span>Сеть: отключена (0 запросов)</span>
+      <span>
+        {config.system.auto_update
+          ? 'Сеть: только GitHub Releases (0 телеметрии)'
+          : 'Сеть: отключена (0 запросов)'}
+      </span>
     </div>
   </SettingGroup>
 
