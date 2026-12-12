@@ -9,6 +9,7 @@ mod tray;
 mod updater;
 mod windows_mgr;
 
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, Mutex};
 
 use keycraft_core_engine::KeyCraftEngine;
@@ -18,6 +19,7 @@ use tauri::{AppHandle, Manager, RunEvent};
 pub struct PendingCapture {
     pub frame: CapturedFrame,
     pub mode: String,
+    pub capture_id: u64,
 }
 
 pub struct AppState {
@@ -25,6 +27,8 @@ pub struct AppState {
     pub sandbox_engine: Arc<Mutex<KeyCraftEngine>>,
     pub platform: Arc<dyn PlatformBackend>,
     pub pending_capture: Arc<Mutex<Option<PendingCapture>>>,
+    pub capture_seq: AtomicU64,
+    pub overlay_ready: AtomicBool,
     pub update_info: Arc<Mutex<updater::UpdateInfo>>,
 }
 
@@ -162,6 +166,8 @@ pub fn run() {
             sandbox_engine,
             platform: Arc::clone(&platform),
             pending_capture,
+            capture_seq: AtomicU64::new(1),
+            overlay_ready: AtomicBool::new(false),
             update_info,
         })
         // Zero-disk, zero-network custom URI protocol streaming the in-memory screenshot PNG to the overlay
@@ -201,6 +207,8 @@ pub fn run() {
             commands::trigger_screenshot,
             commands::get_capture_metadata,
             commands::get_capture_image_data_url,
+            commands::screenshot_overlay_ready,
+            commands::screenshot_reveal,
             commands::screenshot_copy_png,
             commands::screenshot_save_png,
             commands::screenshot_pin_png,
@@ -240,6 +248,19 @@ pub fn run() {
             // Manual launch ALWAYS opens the Settings window; Windows boot (`--autostart`) stays silent in tray.
             if !launched_via_autostart {
                 let _ = windows_mgr::open_settings_window(app.handle());
+            }
+
+            // Pre-warm the hidden screenshot overlay WebView2 ~1.2s after startup so the very first
+            // PrintScreen opens in ~30ms instead of paying a 800-1500ms WebView2 cold-start penalty.
+            if initial_screenshot_enabled {
+                let app_warm = app.handle().clone();
+                std::thread::Builder::new()
+                    .name("keycraft-overlay-prewarm".to_string())
+                    .spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_millis(1200));
+                        windows_mgr::prewarm_screenshot_overlay(app_warm);
+                    })
+                    .ok();
             }
             Ok(())
         })

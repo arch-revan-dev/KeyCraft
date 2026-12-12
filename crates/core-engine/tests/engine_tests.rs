@@ -1332,3 +1332,133 @@ fn t91_remove_space_before_punctuation_guards_and_toggle() {
     assert_eq!(type_word_and_space(&mut eng_off, "привет", Language::Ru), EngineAction::NoOp);
     assert_eq!(eng_off.process(EngineInput::Char { ch: ',', layout: Language::Ru }, &app), EngineAction::NoOp);
 }
+
+#[test]
+fn t92_no_false_capitalization_mid_sentence_on_edit_or_long_lines() {
+    let mut cfg = KeyCraftConfig::default();
+    cfg.lists_case.always_capitalize_first = true;
+    let mut eng = KeyCraftEngine::new(cfg);
+    let app = default_app();
+
+    // First word on launch capitalizes
+    assert_replaced(type_word_and_space(&mut eng, "знаешь,", Language::Ru), "Знаешь, ");
+
+    // Mid-sentence EditReset (mouse click / arrows / Delete / Win+Space) must NOT capitalize next word
+    assert_eq!(eng.process(EngineInput::EditReset, &app), EngineAction::NoOp);
+    assert_eq!(type_word_and_space(&mut eng, "сейчас", Language::Ru), EngineAction::NoOp);
+
+    // Mid-sentence EditReset + Backspace must NOT arm capitalization either
+    assert_eq!(eng.process(EngineInput::EditReset, &app), EngineAction::NoOp);
+    assert_eq!(eng.process(EngineInput::Backspace, &app), EngineAction::NoOp);
+    assert_eq!(type_word_and_space(&mut eng, "уже", Language::Ru), EngineAction::NoOp);
+
+    // Long paragraph exceeding MAX_LINE_CHARS (128) + Backspace must NOT falsely capitalize mid-sentence
+    let long_words = [
+        "поздно", "заниматься", "этим", "полноценно", "чтобы", "было", "навсегда", "безошибочно",
+        "секунды", "читающий", "любого", "человека", "открытую", "книжку", "задача", "внушить",
+        "перестал", "лениться", "всяким", "бредом", "вместо", "дела", "важно",
+    ];
+    for w in long_words {
+        assert_eq!(type_word_and_space(&mut eng, w, Language::Ru), EngineAction::NoOp);
+    }
+    for _ in 0..4 {
+        assert_eq!(eng.process(EngineInput::Backspace, &app), EngineAction::NoOp);
+    }
+    assert_eq!(type_word_and_space(&mut eng, "помочь", Language::Ru), EngineAction::NoOp);
+
+    // Genuine Enter -> clicking input field (EditReset on fresh empty line) STILL capitalizes first word
+    assert_eq!(eng.process(EngineInput::Enter { layout: Language::Ru }, &app), EngineAction::NoOp);
+    assert_eq!(eng.process(EngineInput::EditReset, &app), EngineAction::NoOp);
+    assert_replaced(type_word_and_space(&mut eng, "давай", Language::Ru), "Давай ");
+
+    // Backspacing the entire first word on a fresh line back to column 0 re-arms capitalization
+    assert_eq!(eng.process(EngineInput::ResetContext, &app), EngineAction::NoOp);
+    for ch in "прив".chars() {
+        assert_eq!(eng.process(EngineInput::Char { ch, layout: Language::Ru }, &app), EngineAction::NoOp);
+    }
+    for _ in 0..4 {
+        assert_eq!(eng.process(EngineInput::Backspace, &app), EngineAction::NoOp);
+    }
+    assert_replaced(type_word_and_space(&mut eng, "пока", Language::Ru), "Пока ");
+}
+
+#[test]
+fn t93_punctuation_trim_persists_after_edits_replacements_and_long_lines() {
+    let mut eng = KeyCraftEngine::new(KeyCraftConfig::default());
+    let app = default_app();
+
+    // 1. Still works after typing > 140 characters on the same line (sliding line window)
+    let words = [
+        "давай", "полноценно", "сделаем", "чтобы", "работало", "навсегда", "безошибочно",
+        "быстро", "незаметно", "оптимизировано", "стабильно", "аккуратно", "проверено", "точно",
+        "надежно", "плавно", "чисто", "красиво", "удобно", "отлично",
+    ];
+    for w in words {
+        assert_eq!(type_word_and_space(&mut eng, w, Language::Ru), EngineAction::NoOp);
+    }
+    assert_replaced(eng.process(EngineInput::Char { ch: ',', layout: Language::Ru }, &app), ",");
+
+    // 2. Works right after layout switch & typo fix (line buffer stays synchronized with replacements)
+    eng.reset_buffer();
+    assert_replaced(type_word_and_space(&mut eng, "ghbdtn", Language::En), "привет ");
+    assert_replaced(eng.process(EngineInput::Char { ch: ',', layout: Language::Ru }, &app), ",");
+
+    eng.reset_buffer();
+    assert_replaced(type_word_and_space(&mut eng, "привте", Language::Ru), "привет ");
+    assert_replaced(eng.process(EngineInput::Char { ch: '!', layout: Language::Ru }, &app), "!");
+
+    // 3. Works after mid-sentence EditReset (click/arrows) when user types Space then punctuation
+    eng.reset_buffer();
+    assert_eq!(type_word_and_space(&mut eng, "привет", Language::Ru), EngineAction::NoOp);
+    assert_eq!(eng.process(EngineInput::EditReset, &app), EngineAction::NoOp);
+    assert_eq!(eng.process(EngineInput::Space { layout: Language::Ru }, &app), EngineAction::NoOp);
+    assert_replaced(eng.process(EngineInput::Char { ch: ',', layout: Language::Ru }, &app), ",");
+
+    // 4. Fresh line leading indentation (after Enter) is still protected
+    assert_eq!(eng.process(EngineInput::Enter { layout: Language::Ru }, &app), EngineAction::NoOp);
+    assert_eq!(eng.process(EngineInput::Space { layout: Language::Ru }, &app), EngineAction::NoOp);
+    assert_eq!(eng.process(EngineInput::Space { layout: Language::Ru }, &app), EngineAction::NoOp);
+    assert_eq!(eng.process(EngineInput::Char { ch: '.', layout: Language::Ru }, &app), EngineAction::NoOp);
+}
+
+#[test]
+fn t94_minimal_replace_slice_skips_unchanged_prefix() {
+    let mut eng = KeyCraftEngine::new(KeyCraftConfig::default());
+
+    // Typo fix `привте ` -> `привет ` shares 4 leading chars `прив`, so OS injection only replaces `те ` -> `ет `
+    match type_word_and_space(&mut eng, "привте", Language::Ru) {
+        EngineAction::ReplaceText {
+            backspace_count,
+            text,
+            prefix_skip_chars,
+            ..
+        } => {
+            assert_eq!(text, "привет ");
+            assert_eq!(prefix_skip_chars, 4);
+            assert_eq!(
+                EngineAction::minimal_replace_slice(backspace_count, &text, prefix_skip_chars),
+                (3, "ет ")
+            );
+        }
+        other => panic!("expected typo fix ReplaceText, got {other:?}"),
+    }
+
+    // Wrapped quote `«ghbdtn» ` -> `«привет» ` skips the unchanged leading `«`
+    eng.reset_buffer();
+    match type_word_and_space(&mut eng, "«ghbdtn»", Language::En) {
+        EngineAction::ReplaceText {
+            backspace_count,
+            text,
+            prefix_skip_chars,
+            ..
+        } => {
+            assert_eq!(text, "«привет» ");
+            assert_eq!(prefix_skip_chars, 1);
+            assert_eq!(
+                EngineAction::minimal_replace_slice(backspace_count, &text, prefix_skip_chars),
+                (8, "привет» ")
+            );
+        }
+        other => panic!("expected layout switch ReplaceText, got {other:?}"),
+    }
+}

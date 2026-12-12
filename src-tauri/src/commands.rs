@@ -31,6 +31,7 @@ pub struct RuntimeStatus {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct CaptureMetadata {
+    pub capture_id: u64,
     pub origin_x: i32,
     pub origin_y: i32,
     pub width: u32,
@@ -88,6 +89,11 @@ pub fn save_config(
 
     let layout = state.platform.current_layout();
     tray::refresh_tray_visuals(&app, layout, enabled, config.screenshot.enabled);
+    if config.screenshot.enabled {
+        windows_mgr::prewarm_screenshot_overlay(app);
+    } else {
+        windows_mgr::destroy_screenshot_overlay(&app);
+    }
     Ok(config)
 }
 
@@ -344,19 +350,27 @@ pub fn get_capture_metadata(state: State<'_, AppState>) -> Result<CaptureMetadat
         .map(|e| e.config().screenshot.clone())
         .unwrap_or_default();
 
-    Ok(CaptureMetadata {
-        origin_x: cap.frame.origin_x,
-        origin_y: cap.frame.origin_y,
-        width: cap.frame.width,
-        height: cap.frame.height,
-        mode: cap.mode.clone(),
-        active_window_rect: cap.frame.active_window_rect,
-        visible_windows: cap.frame.visible_windows.clone(),
-        show_magnifier: shot_cfg.show_magnifier,
-        default_color: shot_cfg.default_color,
-        default_stroke_width: shot_cfg.default_stroke_width,
-        image_format: shot_cfg.image_format,
-    })
+    Ok(windows_mgr::build_capture_metadata(cap, &shot_cfg))
+}
+
+#[tauri::command]
+pub fn screenshot_overlay_ready(state: State<'_, AppState>) -> Option<CaptureMetadata> {
+    state
+        .overlay_ready
+        .store(true, std::sync::atomic::Ordering::Release);
+    let pending = state.pending_capture.lock().ok()?;
+    let cap = pending.as_ref()?;
+    let shot_cfg = state
+        .engine
+        .lock()
+        .map(|e| e.config().screenshot.clone())
+        .unwrap_or_default();
+    Some(windows_mgr::build_capture_metadata(cap, &shot_cfg))
+}
+
+#[tauri::command]
+pub fn screenshot_reveal(app: AppHandle, capture_id: u64) {
+    windows_mgr::reveal_screenshot_overlay(&app, capture_id);
 }
 
 fn decode_image_data_url(data_url: &str) -> Result<Vec<u8>, String> {
@@ -376,11 +390,12 @@ pub fn screenshot_copy_png(
     png_base64: String,
 ) -> Result<(), String> {
     let bytes = decode_image_data_url(&png_base64)?;
+    // Hide overlay immediately for instant visual feedback before OS clipboard write completes.
+    windows_mgr::close_screenshot_overlay(&app);
     state
         .platform
         .copy_png_to_clipboard(&bytes)
         .map_err(|e| e.to_string())?;
-    windows_mgr::close_screenshot_overlay(&app);
     Ok(())
 }
 
@@ -403,6 +418,8 @@ pub fn screenshot_save_png(
         _ => ("png", png_bytes.clone()),
     };
 
+    windows_mgr::close_screenshot_overlay(&app);
+
     let dir = if shot_cfg.save_dir.trim().is_empty() {
         store::default_screenshots_dir()
     } else {
@@ -423,7 +440,6 @@ pub fn screenshot_save_png(
         let _ = state.platform.copy_png_to_clipboard(&png_bytes);
     }
 
-    windows_mgr::close_screenshot_overlay(&app);
     Ok(path.display().to_string())
 }
 

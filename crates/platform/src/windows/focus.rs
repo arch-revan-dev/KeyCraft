@@ -154,37 +154,39 @@ fn check_uia_is_password(uia: &IUIAutomation) -> bool {
 }
 
 /// Inspect active window and update shared `FocusContext` cache.
+/// Returns `(foreground_hwnd_raw, FocusContext)`. When `hwnd` matches `prev_hwnd` and
+/// `prev_process` is already known, reuses the cached process name without redundant
+/// `OpenProcess` / `QueryFullProcessImageNameW` syscalls.
 pub fn refresh_focus_context(
     uia: Option<&IUIAutomation>,
     cache: &Arc<RwLock<FocusContext>>,
-) -> FocusContext {
+    prev_hwnd: isize,
+    prev_process: &str,
+) -> (isize, FocusContext) {
     let hwnd = unsafe { GetForegroundWindow() };
+    let hwnd_raw = hwnd.0 as isize;
     let process_name = if hwnd.0.is_null() {
         String::new()
+    } else if hwnd_raw == prev_hwnd && !prev_process.is_empty() {
+        prev_process.to_string()
     } else {
         process_name_for_hwnd(hwnd)
     };
-    let window_title = if hwnd.0.is_null() {
-        String::new()
-    } else {
-        window_title_for_hwnd(hwnd)
-    };
     let is_password_field = uia.is_some_and(check_uia_is_password);
     let layout = query_foreground_layout();
-    let caret_pos = Some(query_caret_or_cursor_pos());
 
     let ctx = FocusContext {
         process_name,
-        window_title,
+        window_title: String::new(),
         is_password_field,
         layout,
-        caret_pos,
+        caret_pos: None,
     };
 
     if let Ok(mut guard) = cache.write() {
         *guard = ctx.clone();
     }
-    ctx
+    (hwnd_raw, ctx)
 }
 
 thread_local! {
@@ -280,7 +282,7 @@ pub fn spawn_focus_monitor(
                 CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()
             };
 
-            let mut prev = refresh_focus_context(uia.as_ref(), &cache_worker);
+            let (mut prev_hwnd, mut prev) = refresh_focus_context(uia.as_ref(), &cache_worker, 0, "");
             let _ = event_tx_worker.try_send(PlatformEvent::FocusChanged(prev.clone()));
             let mut last_uia_check = std::time::Instant::now();
             let mut last_snip_redirect = std::time::Instant::now()
@@ -303,7 +305,7 @@ pub fn spawn_focus_monitor(
                                     last_snip_redirect = std::time::Instant::now();
                                     dismiss_os_snipping_overlay(fg);
                                     // Wait briefly for Windows dimmed capture layer to clear before KeyCraft captures
-                                    std::thread::sleep(std::time::Duration::from_millis(70));
+                                    std::thread::sleep(std::time::Duration::from_millis(55));
                                     let _ = event_tx_worker.try_send(
                                         PlatformEvent::ScreenshotHotkey("region".to_string()),
                                     );
@@ -319,10 +321,17 @@ pub fn spawn_focus_monitor(
                             continue;
                         }
                         last_uia_check = std::time::Instant::now();
-                        let next = refresh_focus_context(uia.as_ref(), &cache_worker);
-                        if next.process_name != prev.process_name
+                        let (next_hwnd, next) = refresh_focus_context(
+                            uia.as_ref(),
+                            &cache_worker,
+                            prev_hwnd,
+                            &prev.process_name,
+                        );
+                        // Fire FocusChanged ONLY on real window/process/password transitions — NEVER on
+                        // dynamic title flickers on the same HWND (unread counts, browser tab titles, `*` dirty dots).
+                        if next_hwnd != prev_hwnd
+                            || next.process_name != prev.process_name
                             || next.is_password_field != prev.is_password_field
-                            || next.window_title != prev.window_title
                         {
                             let _ = event_tx_worker
                                 .try_send(PlatformEvent::FocusChanged(next.clone()));
@@ -330,6 +339,7 @@ pub fn spawn_focus_monitor(
                         if next.layout != prev.layout {
                             let _ = event_tx_worker.try_send(PlatformEvent::LayoutChanged(next.layout));
                         }
+                        prev_hwnd = next_hwnd;
                         prev = next;
                     }
                     Err(crossbeam_channel::RecvTimeoutError::Timeout) => {

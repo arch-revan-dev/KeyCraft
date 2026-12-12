@@ -6,10 +6,11 @@ use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyboardLayoutList, SendInput, HKL, INPUT, INPUT_0, INPUT_KEYBOARD,
     KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, VIRTUAL_KEY, VK_BACK,
-    VK_CONTROL, VK_LMENU, VK_LSHIFT, VK_MENU, VK_RMENU, VK_RSHIFT, VK_SHIFT,
+    VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_RCONTROL, VK_RMENU, VK_RSHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, PostMessageW, WM_INPUTLANGCHANGEREQUEST,
+    GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId, PostMessageW, GUITHREADINFO,
+    WM_INPUTLANGCHANGEREQUEST,
 };
 
 use crate::windows::clipboard;
@@ -78,9 +79,16 @@ fn send_batch(inputs: &[INPUT]) -> PlatformResult<()> {
     Ok(())
 }
 
-/// Release any physically held modifier keys temporarily before injecting synthetic keys.
+/// Release any physically held side-specific modifier keys temporarily before injecting synthetic keys.
 fn release_held_modifiers(out: &mut Vec<INPUT>) {
-    for vk in [VK_SHIFT, VK_LSHIFT, VK_RSHIFT, VK_CONTROL, VK_MENU, VK_LMENU, VK_RMENU] {
+    for vk in [
+        VK_LSHIFT,
+        VK_RSHIFT,
+        VK_LCONTROL,
+        VK_RCONTROL,
+        VK_LMENU,
+        VK_RMENU,
+    ] {
         let down = unsafe { (GetAsyncKeyState(i32::from(vk.0)) as u16 & 0x8000) != 0 };
         if down {
             out.push(make_vk_input(vk, true));
@@ -88,20 +96,20 @@ fn release_held_modifiers(out: &mut Vec<INPUT>) {
     }
 }
 
-/// Find the installed Windows `HKL` for Russian or English.
+/// Find the installed Windows `HKL` for Russian or English using a zero-allocation stack buffer.
 fn find_hkl_for_language(target: Language) -> Option<HKL> {
     let want_primary = match target {
         Language::Ru => LANG_RUSSIAN,
         Language::En => LANG_ENGLISH,
     };
     unsafe {
-        let count = GetKeyboardLayoutList(None);
-        if count <= 0 {
+        let mut hkls = [HKL::default(); 16];
+        let filled = GetKeyboardLayoutList(Some(&mut hkls));
+        if filled <= 0 {
             return None;
         }
-        let mut hkls = vec![HKL::default(); count as usize];
-        let filled = GetKeyboardLayoutList(Some(&mut hkls));
-        for &hkl in hkls.iter().take(filled.max(0) as usize) {
+        let n = (filled as usize).min(hkls.len());
+        for &hkl in &hkls[..n] {
             let lang_id = (hkl.0 as usize & 0xFFFF) as u16;
             if (lang_id & 0x03FF) == want_primary {
                 return Some(hkl);
@@ -118,7 +126,22 @@ pub fn set_foreground_layout(target: Language) -> PlatformResult<()> {
     unsafe {
         let hwnd = GetForegroundWindow();
         if !hwnd.0.is_null() {
-            let _ = PostMessageW(hwnd, WM_INPUTLANGCHANGEREQUEST, WPARAM(0), LPARAM(hkl.0 as isize));
+            let tid = GetWindowThreadProcessId(hwnd, None);
+            let mut gui = GUITHREADINFO {
+                cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+                ..Default::default()
+            };
+            let target_hwnd = if GetGUIThreadInfo(tid, &mut gui).is_ok() && !gui.hwndFocus.0.is_null() {
+                gui.hwndFocus
+            } else {
+                hwnd
+            };
+            let _ = PostMessageW(
+                target_hwnd,
+                WM_INPUTLANGCHANGEREQUEST,
+                WPARAM(0),
+                LPARAM(hkl.0 as isize),
+            );
         }
     }
     Ok(())
@@ -129,6 +152,12 @@ pub fn replace_text(
     text: &str,
     switch_layout: Option<Language>,
 ) -> PlatformResult<()> {
+    // Switch OS layout BEFORE sending Unicode input (`KEYEVENTF_UNICODE` is layout-independent),
+    // so the target app finishes flipping HKL while injection runs and the next word starts cleanly.
+    if let Some(lang) = switch_layout {
+        let _ = set_foreground_layout(lang);
+    }
+
     let mut inputs = Vec::with_capacity(backspace_count * 2 + text.len() * 2 + 8);
     release_held_modifiers(&mut inputs);
 
@@ -139,9 +168,6 @@ pub fn replace_text(
     make_unicode_inputs(text, &mut inputs);
     send_batch(&inputs)?;
 
-    if let Some(lang) = switch_layout {
-        let _ = set_foreground_layout(lang);
-    }
     Ok(())
 }
 

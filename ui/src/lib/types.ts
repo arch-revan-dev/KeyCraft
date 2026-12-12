@@ -136,6 +136,7 @@ export interface ScreenRect {
 }
 
 export interface CaptureMetadata {
+  capture_id: number;
   origin_x: number;
   origin_y: number;
   width: number;

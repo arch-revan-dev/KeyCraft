@@ -139,7 +139,7 @@ export async function getRuntimeStatus(): Promise<RuntimeStatus> {
       autostart: browserPreviewConfig.system.autostart,
       os_snipping_prtsc_enabled: false,
       elevated_mismatch: false,
-      version: '0.1.16',
+      version: '0.1.17',
       config_path: 'C:\\Users\\user\\AppData\\Roaming\\KeyCraft\\config\\config.json',
       default_screenshots_dir: 'C:\\Users\\user\\Pictures\\KeyCraft',
     };
@@ -155,7 +155,7 @@ export async function relaunchElevated(): Promise<void> {
 export async function getUpdateStatus(): Promise<UpdateInfo> {
   if (!isTauriRuntime()) {
     return {
-      current_version: '0.1.16',
+      current_version: '0.1.17',
       latest_version: null,
       update_available: false,
       release_url: null,
@@ -174,8 +174,8 @@ export async function getUpdateStatus(): Promise<UpdateInfo> {
 export async function checkForUpdate(): Promise<UpdateInfo> {
   if (!isTauriRuntime()) {
     return {
-      current_version: '0.1.16',
-      latest_version: '0.1.16',
+      current_version: '0.1.17',
+      latest_version: '0.1.17',
       update_available: false,
       release_url: 'https://github.com/arch-revan-dev/KeyCraft/releases',
       download_url: null,
@@ -236,6 +236,7 @@ export async function triggerScreenshot(mode: 'region' | 'window' | 'fullscreen'
 export async function getCaptureMetadata(): Promise<CaptureMetadata> {
   if (!isTauriRuntime()) {
     return {
+      capture_id: 1,
       origin_x: 0,
       origin_y: 0,
       width: window.innerWidth,
@@ -250,6 +251,16 @@ export async function getCaptureMetadata(): Promise<CaptureMetadata> {
     };
   }
   return invoke<CaptureMetadata>('get_capture_metadata');
+}
+
+export async function screenshotOverlayReady(): Promise<CaptureMetadata | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<CaptureMetadata | null>('screenshot_overlay_ready');
+}
+
+export async function screenshotReveal(captureId: number): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke<void>('screenshot_reveal', { captureId });
 }
 
 export async function getCaptureImageDataUrl(): Promise<string> {

@@ -45,8 +45,11 @@ pub enum EngineInput {
     Enter { layout: Language },
     /// Backspace key pressed.
     Backspace,
-    /// Mouse click, focus change, arrow key, or modifier shortcut that invalidates word context.
+    /// Focus change or explicit new-field reset (arms `always_capitalize_first`).
     ResetContext,
+    /// Mid-sentence editing reset (mouse click, arrow keys, Delete, Escape, Ctrl/Alt/Win shortcuts):
+    /// clears word buffers without falsely arming capitalization mid-sentence.
+    EditReset,
     /// User pressed Undo hotkey (e.g. `Escape` or single-tap `LAlt`).
     UndoLast,
     /// User pressed single special-symbol swap key (e.g. single-tap `RAlt`).
@@ -77,6 +80,10 @@ pub enum EngineAction {
         reason: String,
         elapsed_us: u64,
         auto_learned_word: Option<String>,
+        /// Number of leading identical characters shared between replaced and replacement text
+        /// so the OS injector can skip them for flicker-free minimal-diff injection.
+        #[serde(skip)]
+        prefix_skip_chars: usize,
     },
     /// Insert text without deleting prior characters (e.g. smart list continuation after Enter).
     InsertText {
@@ -206,6 +213,17 @@ impl KeyCraftEngine {
         self.skip_next_auto_for_word = None;
     }
 
+    /// Reset transient word/undo context after mid-sentence editing (mouse click, arrows,
+    /// Delete, or Ctrl/Alt/Win shortcuts) without falsely capitalizing the next word.
+    pub fn reset_for_edit(&mut self) {
+        self.buffer.clear_for_edit();
+        self.history.clear_last();
+        self.clear_pending_prefix();
+        self.just_replaced_last_word = false;
+        self.backspace_undo_stage = BackspaceUndoStage::Idle;
+        self.skip_next_auto_for_word = None;
+    }
+
     /// Convert arbitrary selected text manually (preserving words/punctuation).
     #[must_use]
     pub fn convert_selected_text(&self, text: &str) -> (String, Language) {
@@ -230,30 +248,31 @@ impl KeyCraftEngine {
             return EngineAction::NoOp;
         }
 
-        let rule = self.config.find_app_rule(&app.process_name).cloned();
-        if let Some(ref r) = rule {
-            if r.disable_all {
-                self.buffer.clear_all();
-                self.clear_pending_prefix();
-                return EngineAction::NoOp;
-            }
+        // Zero-alloc per-app rule lookup (copy only 5 booleans instead of cloning String fields).
+        let (disable_all, allow_layout, allow_typos, allow_snippets, allow_lists) =
+            match self.config.find_app_rule(&app.process_name) {
+                Some(r) => (
+                    r.disable_all,
+                    !r.disable_auto_switch,
+                    !r.disable_typos,
+                    !r.disable_snippets,
+                    !r.disable_lists,
+                ),
+                None => (false, true, true, true, true),
+            };
+        if disable_all {
+            self.buffer.clear_all();
+            self.clear_pending_prefix();
+            return EngineAction::NoOp;
         }
-
-        let allow_layout = rule.as_ref().is_none_or(|r| !r.disable_auto_switch);
-        let allow_typos = rule.as_ref().is_none_or(|r| !r.disable_typos);
-        let allow_snippets = rule.as_ref().is_none_or(|r| !r.disable_snippets);
-        let allow_lists = rule.as_ref().is_none_or(|r| !r.disable_lists);
 
         match input {
             EngineInput::ResetContext => {
-                self.buffer.clear_all();
-                if self.config.lists_case.always_capitalize_first {
-                    self.buffer.set_sentence_start(true);
-                }
-                self.clear_pending_prefix();
-                self.just_replaced_last_word = false;
-                self.backspace_undo_stage = BackspaceUndoStage::Idle;
-                self.skip_next_auto_for_word = None;
+                self.reset_buffer();
+                EngineAction::NoOp
+            }
+            EngineInput::EditReset => {
+                self.reset_for_edit();
                 EngineAction::NoOp
             }
             EngineInput::Backspace => self.handle_backspace(started),
@@ -328,6 +347,7 @@ impl KeyCraftEngine {
                             reason: "удаление пробела перед знаком препинания".to_string(),
                             elapsed_us: started.elapsed().as_micros() as u64,
                             auto_learned_word: None,
+                            prefix_skip_chars: 0,
                         };
                     }
                 }
@@ -338,7 +358,9 @@ impl KeyCraftEngine {
                 if allow_snippets {
                     if let Some(m) = self.snippets.match_instant(self.buffer.current_word()) {
                         let repl = m.replacement.clone();
+                        let prefix_skip = common_prefix_chars(&m.trigger, &repl);
                         self.buffer.clear_word_only();
+                        self.buffer.replace_line_suffix(m.trigger_char_len, &repl);
                         self.clear_pending_prefix();
                         self.buffer.set_last_char(repl.chars().last());
                         self.history.record(UndoRecord {
@@ -356,6 +378,7 @@ impl KeyCraftEngine {
                             reason: format!("сниппет ({})", m.snippet_id),
                             elapsed_us: started.elapsed().as_micros() as u64,
                             auto_learned_word: None,
+                            prefix_skip_chars: prefix_skip,
                         };
                     }
                 }
@@ -409,6 +432,7 @@ impl KeyCraftEngine {
                                     reason: "выход из списка".to_string(),
                                     elapsed_us: started.elapsed().as_micros() as u64,
                                     auto_learned_word: None,
+                                    prefix_skip_chars: 0,
                                 };
                             }
                             SmartListAction::InsertNextMarker(marker) => {
@@ -526,6 +550,7 @@ impl KeyCraftEngine {
                 reason: "удаление пробела перед знаком препинания".to_string(),
                 elapsed_us: started.elapsed().as_micros() as u64,
                 auto_learned_word: None,
+                prefix_skip_chars: 0,
             };
         }
 
@@ -540,6 +565,9 @@ impl KeyCraftEngine {
                 } else {
                     None
                 };
+                let erase = m.trigger_char_len + 1;
+                let prefix_skip = common_prefix_chars(&word, &replacement);
+                self.buffer.replace_line_suffix(erase, &replacement);
                 self.buffer.update_last_completed_word(&m.replacement);
                 self.just_replaced_last_word = true;
                 self.history.record(UndoRecord {
@@ -555,12 +583,13 @@ impl KeyCraftEngine {
                     BackspaceUndoStage::FlushAtWordEnd
                 };
                 return EngineAction::ReplaceText {
-                    backspace_count: m.trigger_char_len + 1,
+                    backspace_count: erase,
                     text: replacement,
                     switch_layout: None,
                     reason: format!("сниппет ({})", m.snippet_id),
                     elapsed_us: started.elapsed().as_micros() as u64,
                     auto_learned_word: None,
+                    prefix_skip_chars: prefix_skip,
                 };
             }
         }
@@ -638,11 +667,14 @@ impl KeyCraftEngine {
 
                 let mut out_text = repl_combined.clone();
                 out_text.push(delimiter);
+                let erase = orig_combined.chars().count() + 1;
+                let prefix_skip = common_prefix_chars(&orig_combined, &repl_combined);
+                self.buffer.replace_line_suffix(erase, &out_text);
 
                 self.buffer.update_last_completed_word(&final_word);
                 self.just_replaced_last_word = true;
                 self.history.record(UndoRecord {
-                    original_word: orig_combined.clone(),
+                    original_word: orig_combined,
                     replaced_word: repl_combined,
                     trailing_delimiter: Some(delimiter),
                     restore_layout: target_layout.map(Language::opposite),
@@ -651,12 +683,13 @@ impl KeyCraftEngine {
                 self.backspace_undo_stage = BackspaceUndoStage::AfterDelimiter;
 
                 return EngineAction::ReplaceText {
-                    backspace_count: orig_combined.chars().count() + 1,
+                    backspace_count: erase,
                     text: out_text,
                     switch_layout: switch_os,
                     reason,
                     elapsed_us: started.elapsed().as_micros() as u64,
                     auto_learned_word: None,
+                    prefix_skip_chars: prefix_skip,
                 };
             }
         }
@@ -670,11 +703,14 @@ impl KeyCraftEngine {
                 }
                 let mut out_text = fixed.clone();
                 out_text.push(delimiter);
+                let erase = word.chars().count() + 1;
+                let prefix_skip = common_prefix_chars(&word, &fixed);
+                self.buffer.replace_line_suffix(erase, &out_text);
 
                 self.buffer.update_last_completed_word(&fixed);
                 self.just_replaced_last_word = true;
                 self.history.record(UndoRecord {
-                    original_word: word.clone(),
+                    original_word: word,
                     replaced_word: fixed,
                     trailing_delimiter: Some(delimiter),
                     restore_layout: None,
@@ -683,12 +719,13 @@ impl KeyCraftEngine {
                 self.backspace_undo_stage = BackspaceUndoStage::AfterDelimiter;
 
                 return EngineAction::ReplaceText {
-                    backspace_count: word.chars().count() + 1,
+                    backspace_count: erase,
                     text: out_text,
                     switch_layout: None,
                     reason: "исправление опечатки".to_string(),
                     elapsed_us: started.elapsed().as_micros() as u64,
                     auto_learned_word: None,
+                    prefix_skip_chars: prefix_skip,
                 };
             }
         }
@@ -702,11 +739,13 @@ impl KeyCraftEngine {
             if cap != word {
                 let mut out_text = cap.clone();
                 out_text.push(delimiter);
+                let erase = word.chars().count() + 1;
+                self.buffer.replace_line_suffix(erase, &out_text);
                 self.buffer.update_last_completed_word(&cap);
                 self.just_replaced_last_word = true;
                 self.push_pending_prefix(cap.clone(), delimiter);
                 self.history.record(UndoRecord {
-                    original_word: word.clone(),
+                    original_word: word,
                     replaced_word: cap,
                     trailing_delimiter: Some(delimiter),
                     restore_layout: None,
@@ -714,12 +753,13 @@ impl KeyCraftEngine {
                 });
                 self.backspace_undo_stage = BackspaceUndoStage::AfterDelimiter;
                 return EngineAction::ReplaceText {
-                    backspace_count: word.chars().count() + 1,
+                    backspace_count: erase,
                     text: out_text,
                     switch_layout: None,
                     reason: "автокапитализация".to_string(),
                     elapsed_us: started.elapsed().as_micros() as u64,
                     auto_learned_word: None,
+                    prefix_skip_chars: 0,
                 };
             }
         }
@@ -731,12 +771,21 @@ impl KeyCraftEngine {
 
     fn handle_backspace(&mut self, started: Instant) -> EngineAction {
         let crossed_word_boundary = self.buffer.current_word().is_empty();
+        let line_was_non_empty = !self.buffer.current_line().is_empty();
         self.buffer.pop_char();
         if crossed_word_boundary {
             self.clear_pending_prefix();
         }
-        if self.config.lists_case.always_capitalize_first && self.buffer.current_line().is_empty() {
-            self.buffer.set_sentence_start(true);
+        // Only re-arm first-letter capitalization when the user genuinely erased back to column 0
+        // of an untruncated line (never when pressing Backspace after a mid-sentence click/arrow/wrap).
+        if line_was_non_empty
+            && !self.buffer.was_line_truncated()
+            && self.buffer.current_line().is_empty()
+        {
+            self.buffer.mark_at_line_start();
+            if self.config.lists_case.always_capitalize_first {
+                self.buffer.set_sentence_start(true);
+            }
         }
         self.just_replaced_last_word = false;
         self.skip_next_auto_for_word = None;
@@ -773,16 +822,21 @@ impl KeyCraftEngine {
                 }
 
                 let remaining_to_erase = rec.replaced_word.chars().count().saturating_sub(1);
+                let remaining_prefix_str: String = rec
+                    .replaced_word
+                    .chars()
+                    .take(remaining_to_erase)
+                    .collect();
+                let prefix_skip = common_prefix_chars(&remaining_prefix_str, &rec.original_word);
                 let restored_tail = rec
                     .original_word
                     .split_whitespace()
                     .last()
                     .unwrap_or(&rec.original_word)
                     .to_string();
-                self.buffer.clear_word_only();
-                for ch in restored_tail.chars() {
-                    self.buffer.push_word_char(ch);
-                }
+                self.buffer
+                    .replace_line_suffix(remaining_to_erase, &rec.original_word);
+                self.buffer.set_word_only(&restored_tail);
                 self.skip_next_auto_for_word = Some(restored_tail);
 
                 EngineAction::ReplaceText {
@@ -796,6 +850,7 @@ impl KeyCraftEngine {
                     },
                     elapsed_us: started.elapsed().as_micros() as u64,
                     auto_learned_word: learned_added,
+                    prefix_skip_chars: prefix_skip,
                 }
             }
         }
@@ -822,7 +877,9 @@ impl KeyCraftEngine {
         if let Some(d) = rec.trailing_delimiter {
             restored.push(d);
         }
+        let prefix_skip = common_prefix_chars(&rec.replaced_word, &rec.original_word);
 
+        self.buffer.replace_line_suffix(erase, &restored);
         self.buffer.update_last_completed_word(&rec.original_word);
         self.just_replaced_last_word = false;
 
@@ -837,6 +894,7 @@ impl KeyCraftEngine {
             },
             elapsed_us: started.elapsed().as_micros() as u64,
             auto_learned_word: learned_added,
+            prefix_skip_chars: prefix_skip,
         }
     }
 
@@ -861,6 +919,7 @@ impl KeyCraftEngine {
             reason: format!("спецсимвол {last} → {swapped}"),
             elapsed_us: started.elapsed().as_micros() as u64,
             auto_learned_word: None,
+            prefix_skip_chars: 0,
         }
     }
 
@@ -879,18 +938,17 @@ impl KeyCraftEngine {
         }
 
         let erase = target.chars().count() + usize::from(had_trailing_space);
+        let prefix_skip = common_prefix_chars(&target, &converted);
         let mut text = converted.clone();
         if had_trailing_space {
             text.push(' ');
         }
 
+        self.buffer.replace_line_suffix(erase, &text);
         if had_trailing_space {
             self.buffer.update_last_completed_word(&converted);
         } else {
-            self.buffer.clear_word_only();
-            for c in converted.chars() {
-                self.buffer.push_word_char(c);
-            }
+            self.buffer.set_word_only(&converted);
         }
 
         EngineAction::ReplaceText {
@@ -900,6 +958,7 @@ impl KeyCraftEngine {
             reason: format!("ручная смена → {}", target_lang.label()),
             elapsed_us: started.elapsed().as_micros() as u64,
             auto_learned_word: None,
+            prefix_skip_chars: prefix_skip,
         }
     }
 
@@ -918,18 +977,17 @@ impl KeyCraftEngine {
         }
 
         let erase = target.chars().count() + usize::from(had_trailing_space);
+        let prefix_skip = common_prefix_chars(&target, &cycled);
         let mut text = cycled.clone();
         if had_trailing_space {
             text.push(' ');
         }
 
+        self.buffer.replace_line_suffix(erase, &text);
         if had_trailing_space {
             self.buffer.update_last_completed_word(&cycled);
         } else {
-            self.buffer.clear_word_only();
-            for c in cycled.chars() {
-                self.buffer.push_word_char(c);
-            }
+            self.buffer.set_word_only(&cycled);
         }
 
         EngineAction::ReplaceText {
@@ -939,8 +997,36 @@ impl KeyCraftEngine {
             reason: "смена регистра".to_string(),
             elapsed_us: started.elapsed().as_micros() as u64,
             auto_learned_word: None,
+            prefix_skip_chars: prefix_skip,
         }
     }
+}
+
+impl EngineAction {
+    /// Compute minimal `(backspace_count, text_slice)` for OS `SendInput` by skipping
+    /// any unchanged leading characters shared between the original and replacement text.
+    #[must_use]
+    pub fn minimal_replace_slice(
+        backspace_count: usize,
+        text: &str,
+        prefix_skip_chars: usize,
+    ) -> (usize, &str) {
+        if prefix_skip_chars == 0 || prefix_skip_chars >= backspace_count {
+            return (backspace_count, text);
+        }
+        let byte_offset = text
+            .char_indices()
+            .nth(prefix_skip_chars)
+            .map_or(text.len(), |(idx, _)| idx);
+        (backspace_count - prefix_skip_chars, &text[byte_offset..])
+    }
+}
+
+fn common_prefix_chars(a: &str, b: &str) -> usize {
+    a.chars()
+        .zip(b.chars())
+        .take_while(|(ca, cb)| ca == cb)
+        .count()
 }
 
 fn is_trailing_punctuation(ch: char) -> bool {

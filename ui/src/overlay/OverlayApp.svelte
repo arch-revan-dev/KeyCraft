@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { listen } from '@tauri-apps/api/event';
   import {
     ArrowUpRight,
     Square,
@@ -19,11 +20,12 @@
   } from 'lucide-svelte';
   import {
     getCaptureImageDataUrl,
-    getCaptureMetadata,
     isTauriRuntime,
     screenshotClose,
     screenshotCopyPng,
+    screenshotOverlayReady,
     screenshotPinPng,
+    screenshotReveal,
     screenshotSavePng,
   } from '../lib/ipc';
   import type { CaptureMetadata } from '../lib/types';
@@ -130,48 +132,88 @@
   }
 
   onMount(() => {
-    let initializedMode = false;
+    let activeCaptureId = 0;
+    let unlistenOpen: (() => void) | null = null;
+    let unlistenClear: (() => void) | null = null;
 
-    const applyLoadedBackdrop = (m: CaptureMetadata) => {
-      const { cssW, cssH } = syncCanvasScale();
-      if (!initializedMode) {
-        initSelectionForMode(m, cssW, cssH, scaleX, scaleY);
-        initializedMode = true;
+    const resetOverlayState = () => {
+      activeCaptureId = 0;
+      bgSource = null;
+      meta = null;
+      selection = null;
+      phase = 'selecting';
+      annotations = [];
+      redoStack = [];
+      draftItem = null;
+      textPrompt = null;
+      draggingSelection = false;
+      stepCounter = 1;
+      cursor = { x: 0, y: 0, visible: false };
+      if (canvasEl) {
+        canvasEl.width = 1;
+        canvasEl.height = 1;
       }
-      redraw();
-      // Re-sync one animation frame later in case Windows DPI/window resize settles right after show()
-      requestAnimationFrame(() => {
-        const next = syncCanvasScale();
-        if (m.mode === 'fullscreen' || m.mode === 'window') {
-          initSelectionForMode(m, next.cssW, next.cssH, scaleX, scaleY);
-        }
-        redraw();
-      });
     };
 
-    (async () => {
-      const m = await getCaptureMetadata();
+    const loadCapture = (m: CaptureMetadata) => {
+      activeCaptureId = m.capture_id;
       meta = m;
+      selection = null;
+      phase = 'selecting';
+      annotations = [];
+      redoStack = [];
+      draftItem = null;
+      textPrompt = null;
+      draggingSelection = false;
+      stepCounter = 1;
+      cursor = { x: 0, y: 0, visible: false };
       activeColor = m.default_color || '#DC2626';
       strokeWidth = m.default_stroke_width || 3;
 
+      // Fast path: stream raw in-memory BMP over keycraft-capture:// with zero base64/PNG overhead
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      let usedFallback = false;
+      img.onload = () => {
+        if (activeCaptureId !== m.capture_id) return;
+        bgSource = img;
+        const { cssW, cssH } = syncCanvasScale();
+        initSelectionForMode(m, cssW, cssH, scaleX, scaleY);
+        redraw();
+        // Reveal only AFTER the fresh frame is painted onto the canvas (zero white/stale-frame flash!)
+        void screenshotReveal(m.capture_id);
+        // Re-sync one animation frame later in case Windows DPI/window resize settles right after show()
+        requestAnimationFrame(() => {
+          if (activeCaptureId !== m.capture_id) return;
+          const next = syncCanvasScale();
+          if (m.mode === 'fullscreen' || m.mode === 'window') {
+            initSelectionForMode(m, next.cssW, next.cssH, scaleX, scaleY);
+          }
+          redraw();
+        });
+      };
+      img.onerror = async () => {
+        if (usedFallback || activeCaptureId !== m.capture_id) return;
+        usedFallback = true;
+        img.crossOrigin = null;
+        const dataUrl = await getCaptureImageDataUrl();
+        if (dataUrl && activeCaptureId === m.capture_id) img.src = dataUrl;
+      };
+      img.src = `http://keycraft-capture.localhost/frame?id=${m.capture_id}`;
+    };
+
+    (async () => {
       if (isTauriRuntime()) {
-        // Fast path: stream raw in-memory BMP over keycraft-capture:// with zero base64/PNG overhead
-        const img = new Image();
-        img.crossOrigin = 'anonymous';
-        let usedFallback = false;
-        img.onload = () => {
-          bgSource = img;
-          applyLoadedBackdrop(m);
-        };
-        img.onerror = async () => {
-          if (usedFallback) return;
-          usedFallback = true;
-          img.crossOrigin = null;
-          const dataUrl = await getCaptureImageDataUrl();
-          if (dataUrl) img.src = dataUrl;
-        };
-        img.src = `http://keycraft-capture.localhost/frame?t=${Date.now()}`;
+        unlistenOpen = await listen<CaptureMetadata>('overlay-open', (ev) => {
+          loadCapture(ev.payload);
+        });
+        unlistenClear = await listen('overlay-clear', () => {
+          resetOverlayState();
+        });
+        const pending = await screenshotOverlayReady();
+        if (pending) {
+          loadCapture(pending);
+        }
       } else {
         const cssW = Math.max(1, window.innerWidth);
         const cssH = Math.max(1, window.innerHeight);
@@ -229,6 +271,8 @@
     window.addEventListener('keydown', onKey);
     window.addEventListener('resize', onResize);
     return () => {
+      unlistenOpen?.();
+      unlistenClear?.();
       window.removeEventListener('keydown', onKey);
       window.removeEventListener('resize', onResize);
     };

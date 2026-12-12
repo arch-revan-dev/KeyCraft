@@ -220,7 +220,7 @@ pub fn start_daemon(app: AppHandle) {
                 match evt {
                     PlatformEvent::MouseClick => {
                         if let Ok(mut eng) = state.engine.lock() {
-                            eng.reset_buffer();
+                            eng.reset_for_edit();
                         }
                     }
                     PlatformEvent::FocusChanged(focus) => {
@@ -428,10 +428,11 @@ pub fn start_daemon(app: AppHandle) {
                             continue;
                         }
 
-                        // Any other Ctrl/Alt/Win shortcut resets word buffer
+                        // Any other Ctrl/Alt/Win shortcut resets transient word buffer without
+                        // falsely arming sentence capitalization mid-sentence (e.g. Win+Space, Ctrl+Z, Ctrl+Backspace).
                         if ctrl || alt || win {
                             if let Ok(mut eng) = state.engine.lock() {
-                                eng.reset_buffer();
+                                eng.reset_for_edit();
                             }
                             continue;
                         }
@@ -449,7 +450,7 @@ pub fn start_daemon(app: AppHandle) {
                                 layout: state.platform.current_layout(),
                             },
                             VK_LEFT | VK_UP | VK_RIGHT | VK_DOWN | VK_HOME | VK_END | VK_PRIOR
-                            | VK_NEXT | VK_DELETE | VK_ESCAPE => EngineInput::ResetContext,
+                            | VK_NEXT | VK_DELETE | VK_ESCAPE => EngineInput::EditReset,
                             _ => {
                                 let (ch, layout) = state
                                     .platform
@@ -461,7 +462,7 @@ pub fn start_daemon(app: AppHandle) {
                             }
                         };
 
-                        run_engine_input(&app, &state, input, &app_ctx, 5);
+                        run_engine_input(&app, &state, input, &app_ctx, 2);
                     }
                 }
             }
@@ -506,14 +507,17 @@ fn run_engine_input(
             backspace_count,
             text,
             switch_layout,
+            prefix_skip_chars,
             ..
         } => {
+            let (send_bs, send_text) =
+                EngineAction::minimal_replace_slice(backspace_count, &text, prefix_skip_chars);
             if settle_ms > 0 {
                 std::thread::sleep(std::time::Duration::from_millis(settle_ms));
             }
             let _ = state
                 .platform
-                .replace_text(backspace_count, &text, switch_layout);
+                .replace_text(send_bs, send_text, switch_layout);
         }
         EngineAction::InsertText { text, .. } => {
             if settle_ms > 0 {

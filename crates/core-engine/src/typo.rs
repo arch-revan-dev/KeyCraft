@@ -62,8 +62,8 @@ pub fn fix_typo(word: &str, dict: &Dictionary, config: &TypoConfig) -> Option<St
     let mut best: Option<Candidate> = None;
     let mut second_best_score: f32 = f32::INFINITY;
 
-    let mut consider = |cand: String, edit_cost: f32| {
-        let Some(rank) = dict.rank(&cand, lang) else {
+    let mut consider = |cand: &str, edit_cost: f32| {
+        let Some(rank) = dict.rank(cand, lang) else {
             return;
         };
         // Only auto-correct into well-established common words.
@@ -77,7 +77,7 @@ pub fn fix_typo(word: &str, dict: &Dictionary, config: &TypoConfig) -> Option<St
         match &mut best {
             None => {
                 best = Some(Candidate {
-                    word: cand,
+                    word: cand.to_string(),
                     rank,
                     score,
                 });
@@ -90,7 +90,7 @@ pub fn fix_typo(word: &str, dict: &Dictionary, config: &TypoConfig) -> Option<St
                 } else if score < current.score {
                     second_best_score = second_best_score.min(current.score);
                     *current = Candidate {
-                        word: cand,
+                        word: cand.to_string(),
                         rank,
                         score,
                     };
@@ -101,27 +101,37 @@ pub fn fix_typo(word: &str, dict: &Dictionary, config: &TypoConfig) -> Option<St
         }
     };
 
+    // Single reusable scratch buffer across all 4 DL=1 passes (zero per-candidate heap allocs).
+    let mut cand_buf = String::with_capacity(lower.len() + 4);
+
     // 1. Adjacent transpositions (`teh` -> `the`, `привте` -> `привет`)
     for i in 0..(len - 1) {
         if chars[i] == chars[i + 1] {
             continue;
         }
-        let mut buf = chars.clone();
-        buf.swap(i, i + 1);
-        consider(buf.into_iter().collect(), 0.78);
+        cand_buf.clear();
+        for &c in &chars[..i] {
+            cand_buf.push(c);
+        }
+        cand_buf.push(chars[i + 1]);
+        cand_buf.push(chars[i]);
+        for &c in &chars[i + 2..] {
+            cand_buf.push(c);
+        }
+        consider(&cand_buf, 0.78);
     }
 
     // 2. Deletions — extra accidental letter (`приввет` -> `привет`, `helllo` -> `hello`)
     for i in 0..len {
         let is_duplicate = (i > 0 && chars[i] == chars[i - 1])
             || (i + 1 < len && chars[i] == chars[i + 1]);
-        let mut s = String::with_capacity(lower.len());
+        cand_buf.clear();
         for (j, &c) in chars.iter().enumerate() {
             if j != i {
-                s.push(c);
+                cand_buf.push(c);
             }
         }
-        consider(s, if is_duplicate { 0.80 } else { 1.05 });
+        consider(&cand_buf, if is_duplicate { 0.80 } else { 1.05 });
     }
 
     // 3. Adjacent-key substitutions (`привнт` -> `привет`, `wprld` -> `world`)
@@ -129,10 +139,16 @@ pub fn fix_typo(word: &str, dict: &Dictionary, config: &TypoConfig) -> Option<St
     for i in 0..len {
         let neighbors = adjacent_letters(chars[i], lang);
         for (neighbor, dist) in neighbors {
-            let mut buf = chars.clone();
-            buf[i] = neighbor;
+            cand_buf.clear();
+            for &c in &chars[..i] {
+                cand_buf.push(c);
+            }
+            cand_buf.push(neighbor);
+            for &c in &chars[i + 1..] {
+                cand_buf.push(c);
+            }
             let cost = 0.82 + 0.22 * dist;
-            consider(buf.into_iter().collect(), cost);
+            consider(&cand_buf, cost);
         }
 
         if lang == Language::Ru {
@@ -145,9 +161,15 @@ pub fn fix_typo(word: &str, dict: &Dictionary, config: &TypoConfig) -> Option<St
                 _ => &[],
             };
             for &alt in vowel_alts {
-                let mut buf = chars.clone();
-                buf[i] = alt;
-                consider(buf.into_iter().collect(), 1.15);
+                cand_buf.clear();
+                for &c in &chars[..i] {
+                    cand_buf.push(c);
+                }
+                cand_buf.push(alt);
+                for &c in &chars[i + 1..] {
+                    cand_buf.push(c);
+                }
+                consider(&cand_buf, 1.15);
             }
         }
     }
@@ -157,7 +179,6 @@ pub fn fix_typo(word: &str, dict: &Dictionary, config: &TypoConfig) -> Option<St
         Language::Ru => RU_LETTERS,
         Language::En => EN_LETTERS,
     };
-    let mut cand_buf = String::with_capacity(lower.len() + 4);
     for pos in 0..=len {
         for &ins in alphabet {
             cand_buf.clear();
@@ -170,9 +191,7 @@ pub fn fix_typo(word: &str, dict: &Dictionary, config: &TypoConfig) -> Option<St
             }
             let is_doubled = (pos > 0 && chars[pos - 1] == ins) || (pos < len && chars[pos] == ins);
             let cost = if is_doubled { 0.85 } else { 1.12 };
-            if dict.rank(&cand_buf, lang).is_some() {
-                consider(cand_buf.clone(), cost);
-            }
+            consider(&cand_buf, cost);
         }
     }
 

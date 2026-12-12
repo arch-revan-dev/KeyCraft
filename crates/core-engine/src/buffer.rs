@@ -9,6 +9,7 @@ use zeroize::Zeroize;
 
 pub const MAX_WORD_CHARS: usize = 64;
 pub const MAX_LINE_CHARS: usize = 128;
+const LINE_TRIM_CHUNK_CHARS: usize = 32;
 
 #[derive(Default)]
 pub struct InputBuffer {
@@ -18,6 +19,12 @@ pub struct InputBuffer {
     last_completed_word: String,
     sentence_start: bool,
     overflowed: bool,
+    /// True once `self.line` has slid past `MAX_LINE_CHARS` on the current line.
+    line_truncated: bool,
+    /// True if non-whitespace text existed before the sliding `self.line` window.
+    has_text_before_window: bool,
+    /// True only at column 0 of a fresh line (before any non-whitespace char or mid-line edit).
+    at_line_start: bool,
 }
 
 impl Drop for InputBuffer {
@@ -36,6 +43,9 @@ impl InputBuffer {
             last_completed_word: String::with_capacity(MAX_WORD_CHARS),
             sentence_start: false,
             overflowed: false,
+            line_truncated: false,
+            has_text_before_window: false,
+            at_line_start: true,
         }
     }
 
@@ -54,10 +64,60 @@ impl InputBuffer {
     }
 
     pub fn push_line_char(&mut self, ch: char) {
+        if !ch.is_whitespace() {
+            self.at_line_start = false;
+        }
         if self.line.chars().count() >= MAX_LINE_CHARS {
+            // Slide the window instead of wiping `self.line` so punctuation-space trimming
+            // and Backspace tracking keep working accurately on paragraphs > 128 chars.
+            let drop_bytes = self
+                .line
+                .char_indices()
+                .nth(LINE_TRIM_CHUNK_CHARS)
+                .map_or(self.line.len(), |(idx, _)| idx);
+            if self.line[..drop_bytes].chars().any(|c| !c.is_whitespace()) {
+                self.has_text_before_window = true;
+            }
+            let tail = self.line[drop_bytes..].to_string();
             self.line.zeroize();
+            self.line = tail;
+            self.line_truncated = true;
         }
         self.line.push(ch);
+    }
+
+    /// Keep `self.line` synchronized with on-screen text after any synthetic replacement.
+    pub fn replace_line_suffix(&mut self, erase_chars: usize, replacement: &str) {
+        for _ in 0..erase_chars {
+            if self.line.pop().is_none() {
+                break;
+            }
+        }
+        for ch in replacement.chars() {
+            self.push_line_char(ch);
+        }
+        self.last_char = self.word.chars().last().or_else(|| self.line.chars().last());
+    }
+
+    /// Replace only the active word buffer without duplicating characters into `self.line`.
+    pub fn set_word_only(&mut self, word: &str) {
+        self.word.zeroize();
+        self.overflowed = false;
+        if word.chars().count() >= MAX_WORD_CHARS {
+            self.overflowed = true;
+            return;
+        }
+        self.word.push_str(word);
+        self.last_char = self.word.chars().last().or_else(|| self.line.chars().last());
+    }
+
+    #[must_use]
+    pub fn was_line_truncated(&self) -> bool {
+        self.line_truncated
+    }
+
+    pub fn mark_at_line_start(&mut self) {
+        self.at_line_start = true;
     }
 
     pub fn pop_char(&mut self) {
@@ -84,14 +144,17 @@ impl InputBuffer {
     }
 
     /// Count consecutive trailing ASCII spaces at the end of `self.line`, ONLY if preceded by
-    /// at least one non-whitespace character on the same line (never eats leading indentation).
+    /// non-whitespace text on the same line or after mid-line editing (never eats column-0 indentation).
     #[must_use]
     pub fn trailing_spaces_after_text(&self) -> usize {
-        count_trailing_spaces_after_text(&self.line)
+        count_trailing_spaces_after_text(
+            &self.line,
+            self.has_text_before_window || !self.at_line_start,
+        )
     }
 
     /// Count consecutive ASCII spaces immediately preceding `self.word` in `self.line`,
-    /// ONLY if preceded by at least one non-whitespace character on the same line.
+    /// ONLY if preceded by non-whitespace text on the same line or after mid-line editing.
     #[must_use]
     pub fn trailing_spaces_before_current_word(&self) -> usize {
         if self.overflowed || self.word.is_empty() {
@@ -100,7 +163,10 @@ impl InputBuffer {
         let Some(prefix) = self.line.strip_suffix(&self.word) else {
             return 0;
         };
-        count_trailing_spaces_after_text(prefix)
+        count_trailing_spaces_after_text(
+            prefix,
+            self.has_text_before_window || !self.at_line_start,
+        )
     }
 
     /// Remove `count` trailing ASCII spaces from `self.line`.
@@ -182,9 +248,32 @@ impl InputBuffer {
 
     pub fn clear_line(&mut self) {
         self.line.zeroize();
+        self.line_truncated = false;
+        self.has_text_before_window = false;
+        self.at_line_start = true;
     }
 
-    /// Full zeroization on mouse click, focus change, navigation key, pause, or password field.
+    /// Mid-sentence editing reset (mouse click, arrow keys, Delete, Ctrl/Alt/Win shortcuts):
+    /// zeroizes buffers WITHOUT falsely arming `sentence_start` mid-sentence.
+    /// If the caret was already at the very start of an empty line/field (e.g. right after
+    /// Enter or a window switch), preserves `sentence_start` and `at_line_start`.
+    pub fn clear_for_edit(&mut self) {
+        let was_empty_fresh_start =
+            self.line.is_empty() && !self.line_truncated && self.at_line_start;
+        let keep_sentence_start = was_empty_fresh_start && self.sentence_start;
+
+        self.word.zeroize();
+        self.line.zeroize();
+        self.last_completed_word.zeroize();
+        self.last_char = None;
+        self.overflowed = false;
+        self.line_truncated = false;
+        self.has_text_before_window = false;
+        self.sentence_start = keep_sentence_start;
+        self.at_line_start = was_empty_fresh_start;
+    }
+
+    /// Full zeroization on focus change, explicit reset, or password field.
     pub fn clear_all(&mut self) {
         self.word.zeroize();
         self.line.zeroize();
@@ -192,13 +281,16 @@ impl InputBuffer {
         self.last_char = None;
         self.sentence_start = false;
         self.overflowed = false;
+        self.line_truncated = false;
+        self.has_text_before_window = false;
+        self.at_line_start = true;
     }
 }
 
-fn count_trailing_spaces_after_text(s: &str) -> usize {
+fn count_trailing_spaces_after_text(s: &str, preceded_by_text: bool) -> usize {
     let trimmed = s.trim_end_matches(' ');
     let spaces = s.len() - trimmed.len();
-    if spaces > 0 && trimmed.chars().any(|c| !c.is_whitespace()) {
+    if spaces > 0 && (preceded_by_text || trimmed.chars().any(|c| !c.is_whitespace())) {
         spaces
     } else {
         0

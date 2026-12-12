@@ -12,16 +12,6 @@ static EN_FST_BYTES: &[u8] = include_bytes!("../assets/en_freq.fst");
 static RU_NGRAM_BYTES: &[u8] = include_bytes!("../assets/ru_ngrams.bin");
 static EN_NGRAM_BYTES: &[u8] = include_bytes!("../assets/en_ngrams.bin");
 
-const RU_ALPHABET: &[char] = &[
-    'а', 'б', 'в', 'г', 'д', 'е', 'ё', 'ж', 'з', 'и', 'й', 'к', 'л', 'м', 'н', 'о', 'п', 'р', 'с',
-    'т', 'у', 'ф', 'х', 'ц', 'ч', 'ш', 'щ', 'ъ', 'ы', 'ь', 'э', 'ю', 'я',
-];
-
-const EN_ALPHABET: &[char] = &[
-    'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r', 's',
-    't', 'u', 'v', 'w', 'x', 'y', 'z',
-];
-
 struct NgramModel {
     alphabet_len: usize,
     bigrams: Vec<i16>,
@@ -59,12 +49,20 @@ impl NgramModel {
         }
     }
 
+    #[inline]
     fn char_index(ch: char, lang: Language) -> Option<usize> {
-        let alphabet = match lang {
-            Language::Ru => RU_ALPHABET,
-            Language::En => EN_ALPHABET,
-        };
-        alphabet.iter().position(|&c| c == ch)
+        match lang {
+            Language::En => match ch {
+                'a'..='z' => Some((ch as u32 - 'a' as u32) as usize),
+                _ => None,
+            },
+            Language::Ru => match ch {
+                'а'..='е' => Some((ch as u32 - 'а' as u32) as usize),
+                'ё' => Some(6),
+                'ж'..='я' => Some((ch as u32 - 'а' as u32) as usize + 1),
+                _ => None,
+            },
+        }
     }
 
     /// Average combined bigram+trigram log-probability per character (higher / closer to 0 is more natural).
