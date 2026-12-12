@@ -21,7 +21,7 @@ body {
 
 html.overlay-html,
 body.overlay-body {
-  background: transparent !important;
+  background: #121216 !important;
   overflow: hidden;
 }
 

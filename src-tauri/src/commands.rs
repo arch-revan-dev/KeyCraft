@@ -368,6 +368,7 @@ pub fn screenshot_overlay_ready(state: State<'_, AppState>) -> Option<CaptureMet
 
 #[tauri::command]
 pub fn screenshot_reveal(app: AppHandle, capture_id: u64) {
+    crate::logger::log_line("INFO", &format!("overlay painted frame #{capture_id}"));
     windows_mgr::reveal_screenshot_overlay(&app, capture_id);
 }
 

@@ -180,6 +180,11 @@ pub fn run() {
 
             if bytes.is_empty() {
                 logger::log_line("WARN", "keycraft-capture protocol requested with empty frame");
+            } else {
+                logger::log_line(
+                    "INFO",
+                    &format!("keycraft-capture served {} KB", bytes.len() / 1024),
+                );
             }
 
             tauri::http::Response::builder()

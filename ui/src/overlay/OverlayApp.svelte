@@ -234,10 +234,10 @@
     };
 
     const pullPendingIfNeeded = async () => {
-      if (!isTauriRuntime() || document.hidden) return;
+      if (!isTauriRuntime()) return;
       try {
         const fresh = await getCaptureMetadata();
-        if (fresh && fresh.capture_id !== activeCaptureId) {
+        if (fresh && (fresh.capture_id !== activeCaptureId || !bgSource)) {
           loadCapture(fresh);
         }
       } catch {
@@ -257,14 +257,29 @@
       }
     };
 
+    const kcWin = window as Window & {
+      __kcLoadPending?: () => void;
+      __kcClearOverlay?: () => void;
+    };
+    kcWin.__kcLoadPending = () => {
+      void pullPendingIfNeeded();
+    };
+    kcWin.__kcClearOverlay = () => {
+      resetOverlayState();
+    };
+
     (async () => {
       if (isTauriRuntime()) {
-        unlistenOpen = await listen<CaptureMetadata>('overlay-open', (ev) => {
-          loadCapture(ev.payload);
-        });
-        unlistenClear = await listen('overlay-clear', () => {
-          resetOverlayState();
-        });
+        try {
+          unlistenOpen = await listen<CaptureMetadata>('overlay-open', (ev) => {
+            loadCapture(ev.payload);
+          });
+          unlistenClear = await listen('overlay-clear', () => {
+            resetOverlayState();
+          });
+        } catch {
+          // Non-fatal: window.__kcLoadPending + focus listener still deliver captures
+        }
         const pending = await screenshotOverlayReady();
         if (pending) {
           loadCapture(pending);
@@ -329,6 +344,8 @@
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       clearFallbackTimer();
+      delete kcWin.__kcLoadPending;
+      delete kcWin.__kcClearOverlay;
       unlistenOpen?.();
       unlistenClear?.();
       window.removeEventListener('keydown', onKey);

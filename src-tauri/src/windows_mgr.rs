@@ -80,9 +80,10 @@ fn attach_overlay_handlers(app: &AppHandle, win: &WebviewWindow) {
     let win_clone = win.clone();
     win.on_window_event(move |event| match event {
         WindowEvent::CloseRequested { api, .. } => {
-            // Keep the warm WebView2 alive; clear canvas to transparent before hiding.
+            // Keep the warm WebView2 alive; clear frame state before hiding.
             api.prevent_close();
             let _ = win_clone.emit("overlay-clear", ());
+            let _ = win_clone.eval("window.__kcClearOverlay && window.__kcClearOverlay()");
             let _ = win_clone.hide();
             clear_pending_capture(&app_handle);
         }
@@ -97,14 +98,17 @@ fn attach_overlay_handlers(app: &AppHandle, win: &WebviewWindow) {
 }
 
 fn create_overlay_window(app: &AppHandle, url: &str) -> Result<WebviewWindow, String> {
-    // Transparent RGBA(0,0,0,0) WebView2 background + `visible(true)` ensures WebView2 initializes
-    // immediately on Windows (no hidden-window suspend stall) with zero white-screen flash while loading.
+    // Use an opaque (`transparent(false)`) WebView2 with a dark graphite background:
+    // - The overlay always paints a full-screen opaque desktop capture, so alpha-blended DWM
+    //   transparency is unnecessary and hurts open latency.
+    // - Critically avoids the Windows WebView2 bug where `transparent(true)` drops its
+    //   DirectComposition surface after `hide()` -> `show()`, causing blank/white/invisible screens.
     let win = WebviewWindowBuilder::new(app, OVERLAY_LABEL, WebviewUrl::App(url.into()))
         .title("KeyCraft Скриншот")
         .visible(true)
         .decorations(false)
-        .transparent(true)
-        .background_color(Color(0, 0, 0, 0))
+        .transparent(false)
+        .background_color(Color(18, 18, 22, 255))
         .always_on_top(true)
         .skip_taskbar(true)
         .resizable(false)
@@ -220,13 +224,14 @@ pub fn open_screenshot_overlay_async(app: AppHandle, mode: String) {
             let _ = app.run_on_main_thread(move || {
                 if let Some(win) = app_ui.get_webview_window(OVERLAY_LABEL) {
                     let _ = win.set_position(PhysicalPosition::new(origin_x, origin_y));
-                    let _ = win.set_size(PhysicalSize::new(width, height));
-                    // Show BEFORE emitting so WebView2 wakes out of hidden/suspended state immediately
-                    // while still fully transparent (old frame was cleared on hide).
                     let _ = win.show();
+                    // Re-apply physical size AFTER show() so WebView2 immediately refreshes its swapchain.
+                    let _ = win.set_size(PhysicalSize::new(width, height));
                     let _ = win.set_always_on_top(true);
                     let _ = win.set_focus();
+                    // Belt-and-suspenders delivery: both Tauri event AND direct JS hook.
                     let _ = win.emit("overlay-open", &metadata);
+                    let _ = win.eval("window.__kcLoadPending && window.__kcLoadPending()");
                 } else {
                     let url = format!("overlay.html?mode={mode}");
                     match create_overlay_window(&app_ui, &url) {
@@ -254,6 +259,7 @@ pub fn close_screenshot_overlay(app: &AppHandle) {
     let _ = app.run_on_main_thread(move || {
         if let Some(win) = app_ui.get_webview_window(OVERLAY_LABEL) {
             let _ = win.emit("overlay-clear", ());
+            let _ = win.eval("window.__kcClearOverlay && window.__kcClearOverlay()");
             let _ = win.hide();
         }
     });
