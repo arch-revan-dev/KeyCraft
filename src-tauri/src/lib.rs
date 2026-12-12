@@ -170,13 +170,17 @@ pub fn run() {
             overlay_ready: AtomicBool::new(false),
             update_info,
         })
-        // Zero-disk, zero-network custom URI protocol streaming the in-memory screenshot PNG to the overlay
+        // Zero-disk, zero-network custom URI protocol streaming the in-memory screenshot BMP to the overlay
         .register_uri_scheme_protocol("keycraft-capture", move |_ctx, _req| {
             let bytes = capture_for_proto
                 .lock()
                 .ok()
                 .and_then(|g| g.as_ref().map(|c| c.frame.png_bytes.clone()))
                 .unwrap_or_default();
+
+            if bytes.is_empty() {
+                logger::log_line("WARN", "keycraft-capture protocol requested with empty frame");
+            }
 
             tauri::http::Response::builder()
                 .status(if bytes.is_empty() { 404 } else { 200 })
@@ -248,19 +252,6 @@ pub fn run() {
             // Manual launch ALWAYS opens the Settings window; Windows boot (`--autostart`) stays silent in tray.
             if !launched_via_autostart {
                 let _ = windows_mgr::open_settings_window(app.handle());
-            }
-
-            // Pre-warm the hidden screenshot overlay WebView2 ~1.2s after startup so the very first
-            // PrintScreen opens in ~30ms instead of paying a 800-1500ms WebView2 cold-start penalty.
-            if initial_screenshot_enabled {
-                let app_warm = app.handle().clone();
-                std::thread::Builder::new()
-                    .name("keycraft-overlay-prewarm".to_string())
-                    .spawn(move || {
-                        std::thread::sleep(std::time::Duration::from_millis(1200));
-                        windows_mgr::prewarm_screenshot_overlay(app_warm);
-                    })
-                    .ok();
             }
             Ok(())
         })

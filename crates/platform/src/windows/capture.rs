@@ -236,11 +236,10 @@ fn capture_gdi_virtual_bmp(x: i32, y: i32, width: u32, height: u32) -> PlatformR
             ..Default::default()
         };
 
-        let pixel_bytes = (width as usize) * (height as usize) * 4;
-        let mut bmp = vec![0u8; 54 + pixel_bytes];
-        let mut header = [0u8; 54];
-        write_bmp_header(&mut header, width, height, pixel_bytes as u32);
-        bmp[..54].copy_from_slice(&header);
+        let pixel_count = (width as usize) * (height as usize);
+        let pixel_bytes = pixel_count * 4;
+        // GDI `GetDIBits` requires a 4-byte (DWORD) aligned destination buffer on some display drivers.
+        let mut pixels = vec![0u32; pixel_count];
 
         let lines = if blit_ok {
             GetDIBits(
@@ -248,7 +247,7 @@ fn capture_gdi_virtual_bmp(x: i32, y: i32, width: u32, height: u32) -> PlatformR
                 hbm,
                 0,
                 height,
-                Some(bmp[54..].as_mut_ptr().cast()),
+                Some(pixels.as_mut_ptr().cast()),
                 &mut bmi,
                 DIB_RGB_COLORS,
             )
@@ -261,14 +260,22 @@ fn capture_gdi_virtual_bmp(x: i32, y: i32, width: u32, height: u32) -> PlatformR
         let _ = DeleteDC(hdc_mem);
         ReleaseDC(HWND::default(), hdc_screen);
 
-        if !blit_ok || lines == 0 {
+        if !blit_ok || lines <= 0 {
             return Err(PlatformError::CaptureError("GDI BitBlt/GetDIBits failed".to_string()));
         }
 
-        // Keep native BGRA layout directly (zero R/B swap needed for BMP); ensure opaque alpha in-place.
-        for px in bmp[54..].as_chunks_mut::<4>().0 {
-            px[3] = 255;
+        // Ensure opaque alpha (0xFF in high byte of little-endian BGRA u32) in-place.
+        for px in &mut pixels {
+            *px |= 0xFF00_0000;
         }
+
+        let mut header = [0u8; 54];
+        write_bmp_header(&mut header, width, height, pixel_bytes as u32);
+        let mut bmp = Vec::with_capacity(54 + pixel_bytes);
+        bmp.extend_from_slice(&header);
+        let raw_bytes =
+            std::slice::from_raw_parts(pixels.as_ptr().cast::<u8>(), pixel_bytes);
+        bmp.extend_from_slice(raw_bytes);
         Ok(bmp)
     }
 }

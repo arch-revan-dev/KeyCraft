@@ -27,10 +27,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetMessageW,
-    GetWindowLongW, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
-    IsWindowVisible, PostMessageW, EVENT_OBJECT_FOCUS, EVENT_SYSTEM_FOREGROUND, GWL_EXSTYLE,
-    GUITHREADINFO, MSG, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_CLOSE,
-    WS_EX_TOOLWINDOW,
+    GetSystemMetrics, GetWindowLongW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
+    GetWindowThreadProcessId, IsWindowVisible, PostMessageW, EVENT_OBJECT_FOCUS,
+    EVENT_SYSTEM_FOREGROUND, GUITHREADINFO, GWL_EXSTYLE, GWL_STYLE, MSG, SM_CXSCREEN, SM_CYSCREEN,
+    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_CLOSE, WS_CAPTION, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST,
 };
 
 use crate::windows::hook::KEYCRAFT_MAGIC_EXTRA_INFO;
@@ -211,23 +212,54 @@ unsafe extern "system" fn win_event_proc(
 
 /// Check whether the foreground window is specifically Windows 11's fullscreen Snipping capture overlay
 /// (e.g. launched directly via OEM ACPI/WMI daemon like Lenovo FnHotkeyUtility bypassing keyboard hooks).
-/// Deliberately ignores the main Snipping Tool editor window so users can still open Snipping Tool manually.
-fn is_windows_snipping_overlay(process_name: &str, window_title: &str) -> bool {
-    let is_snip_proc = process_name.eq_ignore_ascii_case("SnippingTool.exe")
-        || process_name.eq_ignore_ascii_case("ScreenClippingHost.exe");
-    if !is_snip_proc {
+/// Deliberately ignores the normal Snipping Tool editor window (which always has `WS_CAPTION` and is not topmost).
+fn is_windows_snipping_overlay(hwnd: HWND, process_name: &str, window_title: &str) -> bool {
+    if process_name.eq_ignore_ascii_case("ScreenClippingHost.exe") {
+        return true;
+    }
+    if !process_name.eq_ignore_ascii_case("SnippingTool.exe") {
         return false;
     }
     let t = window_title.trim();
-    t.eq_ignore_ascii_case("Select area to snip")
+    if t.eq_ignore_ascii_case("Select area to snip")
         || t.eq_ignore_ascii_case("Screen Snipping")
+        || t.eq_ignore_ascii_case("Snipping Tool Overlay")
         || t.eq_ignore_ascii_case("Выберите область для фрагмента")
         || t.eq_ignore_ascii_case("Фрагмент экрана")
+        || t.eq_ignore_ascii_case("Наложение вырезки экрана")
         || t.eq_ignore_ascii_case("Набросок на фрагменте экрана")
-        || process_name.eq_ignore_ascii_case("ScreenClippingHost.exe")
+    {
+        return true;
+    }
+
+    // Modern Windows 11 SnippingTool.exe capture overlays may have empty or localized titles,
+    // but are always borderless (`WS_CAPTION == 0`) AND topmost or screen-covering.
+    unsafe {
+        let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+        let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        let has_caption = (style & WS_CAPTION.0) == WS_CAPTION.0;
+        if has_caption {
+            return false;
+        }
+        if (ex_style & WS_EX_TOPMOST.0) != 0 {
+            return true;
+        }
+        let mut rect = RECT::default();
+        if GetWindowRect(hwnd, &mut rect).is_ok() {
+            let sw = GetSystemMetrics(SM_CXSCREEN).max(1);
+            let sh = GetSystemMetrics(SM_CYSCREEN).max(1);
+            let w = rect.right - rect.left;
+            let h = rect.bottom - rect.top;
+            if w * 100 >= sw * 85 && h * 100 >= sh * 85 {
+                return true;
+            }
+        }
+    }
+    false
 }
 
-/// Cleanly dismiss Windows 11's Snipping capture overlay via Escape + WM_CLOSE.
+/// Cleanly dismiss Windows 11's Snipping capture overlay via Escape + WM_CLOSE,
+/// returning as soon as the overlay window actually disappears.
 fn dismiss_os_snipping_overlay(hwnd: HWND) {
     unsafe {
         let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
@@ -258,7 +290,39 @@ fn dismiss_os_snipping_overlay(hwnd: HWND) {
             },
         ];
         let _ = SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+        // Wait until the OS overlay actually unmaps (typically 12-30ms), capped at ~72ms.
+        for _ in 0..12 {
+            std::thread::sleep(std::time::Duration::from_millis(6));
+            if !IsWindowVisible(hwnd).as_bool() {
+                break;
+            }
+        }
     }
+}
+
+fn try_redirect_os_snipping(
+    intercept_os_snipping: &AtomicBool,
+    last_snip_redirect: &mut std::time::Instant,
+    event_tx: &Sender<PlatformEvent>,
+) -> bool {
+    if !intercept_os_snipping.load(Ordering::Relaxed)
+        || last_snip_redirect.elapsed() <= std::time::Duration::from_millis(700)
+    {
+        return false;
+    }
+    let fg = unsafe { GetForegroundWindow() };
+    if fg.0.is_null() {
+        return false;
+    }
+    let proc_name = process_name_for_hwnd(fg);
+    let title = window_title_for_hwnd(fg);
+    if is_windows_snipping_overlay(fg, &proc_name, &title) {
+        *last_snip_redirect = std::time::Instant::now();
+        dismiss_os_snipping_overlay(fg);
+        let _ = event_tx.try_send(PlatformEvent::ScreenshotHotkey("region".to_string()));
+        return true;
+    }
+    false
 }
 
 /// Spawn dedicated WinEventHook + COM UIAutomation worker threads so hook callbacks NEVER stall.
@@ -294,29 +358,24 @@ pub fn spawn_focus_monitor(
                 match ping_rx.recv_timeout(std::time::Duration::from_millis(250)) {
                     Ok(()) => {
                         // Fast-path check BEFORE debounce: catch OEM-launched Windows Snipping overlay immediately
-                        if intercept_os_snipping.load(Ordering::Relaxed)
-                            && last_snip_redirect.elapsed() > std::time::Duration::from_millis(800)
-                        {
-                            let fg = unsafe { GetForegroundWindow() };
-                            if !fg.0.is_null() {
-                                let proc_name = process_name_for_hwnd(fg);
-                                let title = window_title_for_hwnd(fg);
-                                if is_windows_snipping_overlay(&proc_name, &title) {
-                                    last_snip_redirect = std::time::Instant::now();
-                                    dismiss_os_snipping_overlay(fg);
-                                    // Wait briefly for Windows dimmed capture layer to clear before KeyCraft captures
-                                    std::thread::sleep(std::time::Duration::from_millis(55));
-                                    let _ = event_tx_worker.try_send(
-                                        PlatformEvent::ScreenshotHotkey("region".to_string()),
-                                    );
-                                    continue;
-                                }
-                            }
+                        if try_redirect_os_snipping(
+                            &intercept_os_snipping,
+                            &mut last_snip_redirect,
+                            &event_tx_worker,
+                        ) {
+                            continue;
                         }
 
                         // Coalesce burst focus notifications from browsers/lists
                         std::thread::sleep(std::time::Duration::from_millis(20));
                         while ping_rx.try_recv().is_ok() {}
+                        if try_redirect_os_snipping(
+                            &intercept_os_snipping,
+                            &mut last_snip_redirect,
+                            &event_tx_worker,
+                        ) {
+                            continue;
+                        }
                         if last_uia_check.elapsed() < std::time::Duration::from_millis(120) {
                             continue;
                         }
@@ -343,6 +402,13 @@ pub fn spawn_focus_monitor(
                         prev = next;
                     }
                     Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
+                        if try_redirect_os_snipping(
+                            &intercept_os_snipping,
+                            &mut last_snip_redirect,
+                            &event_tx_worker,
+                        ) {
+                            continue;
+                        }
                         let current_layout = query_foreground_layout();
                         if current_layout != prev.layout {
                             prev.layout = current_layout;

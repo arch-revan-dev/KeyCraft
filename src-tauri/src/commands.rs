@@ -89,9 +89,7 @@ pub fn save_config(
 
     let layout = state.platform.current_layout();
     tray::refresh_tray_visuals(&app, layout, enabled, config.screenshot.enabled);
-    if config.screenshot.enabled {
-        windows_mgr::prewarm_screenshot_overlay(app);
-    } else {
+    if !config.screenshot.enabled {
         windows_mgr::destroy_screenshot_overlay(&app);
     }
     Ok(config)

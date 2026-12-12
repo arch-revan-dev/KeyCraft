@@ -42,6 +42,7 @@ struct HookContext {
     intercept_win_shift_s: Arc<AtomicBool>,
     swallowed_prtsc_down: bool,
     swallowed_win_shift_s: bool,
+    last_mod_down_tick: u32,
     // Per-side low-level modifier tracking: zero GetAsyncKeyState syscalls during normal typing.
     ll_lctrl: bool,
     ll_rctrl: bool,
@@ -175,6 +176,7 @@ unsafe extern "system" fn keyboard_hook_proc(
             // Fast-path modifier keys: track lone Alt taps, never stall or wake daemon on regular Shift/Ctrl/Win
             if is_modifier_key {
                 if is_key_down {
+                    ctx.last_mod_down_tick = kb.time;
                     if is_alt_key {
                         if ctx.active_lone_modifier == 0 {
                             ctx.active_lone_modifier = vk;
@@ -197,23 +199,31 @@ unsafe extern "system" fn keyboard_hook_proc(
                 return;
             }
 
-            // Self-heal stale modifier flags only if a modifier is currently marked down
-            // (0 GetAsyncKeyState syscalls during regular lowercase typing!)
-            if (ctx.ll_lctrl || ctx.ll_rctrl) && !is_vk_down(VK_CONTROL.0) {
-                ctx.ll_lctrl = false;
-                ctx.ll_rctrl = false;
-            }
-            if (ctx.ll_lalt || ctx.ll_ralt) && (kb.flags.0 & 0x20) == 0 && !is_vk_down(VK_MENU.0) {
-                ctx.ll_lalt = false;
-                ctx.ll_ralt = false;
-            }
-            if (ctx.ll_lshift || ctx.ll_rshift) && !is_vk_down(VK_SHIFT.0) {
-                ctx.ll_lshift = false;
-                ctx.ll_rshift = false;
-            }
-            if (ctx.ll_lwin || ctx.ll_rwin) && !is_vk_down(VK_LWIN.0) && !is_vk_down(VK_RWIN.0) {
-                ctx.ll_lwin = false;
-                ctx.ll_rwin = false;
+            let is_injected = (kb.flags.0 & 0x10) != 0; // LLKHF_INJECTED
+            let mod_recently_pressed = kb.time.wrapping_sub(ctx.last_mod_down_tick) < 400;
+
+            // Self-heal stale modifier flags ONLY for non-injected, non-screenshot keys after modifiers
+            // have been idle >400ms. Crucially, NEVER run GetAsyncKeyState self-heal on LLKHF_INJECTED
+            // batches (e.g. Lenovo FnHotkeyUtility sending synthetic Win+Shift+S via SendInput) or on
+            // VK_S/VK_SNAPSHOT, because GetAsyncKeyState lags behind batched synthetic keydowns and
+            // would wipe ll_lwin/ll_lshift right before VK_S arrives!
+            if !is_injected && !is_prtsc && vk != VK_S_KEY && !mod_recently_pressed {
+                if (ctx.ll_lctrl || ctx.ll_rctrl) && !is_vk_down(VK_CONTROL.0) {
+                    ctx.ll_lctrl = false;
+                    ctx.ll_rctrl = false;
+                }
+                if (ctx.ll_lalt || ctx.ll_ralt) && (kb.flags.0 & 0x20) == 0 && !is_vk_down(VK_MENU.0) {
+                    ctx.ll_lalt = false;
+                    ctx.ll_ralt = false;
+                }
+                if (ctx.ll_lshift || ctx.ll_rshift) && !is_vk_down(VK_SHIFT.0) {
+                    ctx.ll_lshift = false;
+                    ctx.ll_rshift = false;
+                }
+                if (ctx.ll_lwin || ctx.ll_rwin) && !is_vk_down(VK_LWIN.0) && !is_vk_down(VK_RWIN.0) {
+                    ctx.ll_lwin = false;
+                    ctx.ll_rwin = false;
+                }
             }
 
             let ctrl_down = ctx.ll_lctrl || ctx.ll_rctrl;
@@ -222,12 +232,11 @@ unsafe extern "system" fn keyboard_hook_proc(
             let win_down = ctx.ll_lwin || ctx.ll_rwin;
 
             // Intercept PrintScreen combos BEFORE Windows 11's Snipping Tool handler sees VK_SNAPSHOT!
-            // Handles normal, key-up-only, and PS/2 fake-Shift (E0 2A E0 37) VK_SNAPSHOT keyboards.
+            // Handles normal, injected, key-up-only, and PS/2 fake-Shift (E0 2A E0 37) VK_SNAPSHOT keyboards.
             if is_prtsc {
                 if ctx.active_lone_modifier != 0 {
                     ctx.modifier_tainted = true;
                 }
-                // Extra belt-and-suspenders check only on VK_SNAPSHOT (not regular typing)
                 let p_ctrl = ctrl_down || is_vk_down(VK_CONTROL.0);
                 let p_alt = alt_down || is_vk_down(VK_MENU.0);
                 let p_shift = shift_down || is_vk_down(VK_SHIFT.0);
@@ -281,16 +290,23 @@ unsafe extern "system" fn keyboard_hook_proc(
             }
 
             // Intercept Win+Shift+S (sent by Lenovo IdeaPad / ASUS / HP / Dell PrtSc/Scissors keys
-            // and LenovoUtilityService SendSnippingScanCode) when PrintScreen capture is active.
+            // and LenovoUtilityService/FnHotkeyUtility via synthetic SendInput) when PrintScreen
+            // capture is active. Combines LL-tracked state AND GetAsyncKeyState so neither physical
+            // nor synthetic SendInput batches can slip through to Windows Snipping Tool.
             if vk == VK_S_KEY && ctx.intercept_win_shift_s.load(Ordering::Relaxed) {
-                if is_key_down && win_down && shift_down && !ctrl_down && !alt_down {
+                let s_win = win_down || is_vk_down(VK_LWIN.0) || is_vk_down(VK_RWIN.0);
+                let s_shift = shift_down || is_vk_down(VK_SHIFT.0);
+                if is_key_down && s_win && s_shift && !ctrl_down && !alt_down {
                     ctx.swallowed_win_shift_s = true;
                     swallow_key = true;
                     let _ = ctx
                         .tx
                         .try_send(PlatformEvent::ScreenshotHotkey("region".to_string()));
                     return;
-                } else if is_key_up && ctx.swallowed_win_shift_s {
+                } else if is_key_up
+                    && (ctx.swallowed_win_shift_s
+                        || (s_win && s_shift && !ctrl_down && !alt_down))
+                {
                     ctx.swallowed_win_shift_s = false;
                     swallow_key = true;
                     return;
@@ -376,6 +392,7 @@ impl HookThreadHandle {
                         intercept_win_shift_s: snip_flag,
                         swallowed_prtsc_down: false,
                         swallowed_win_shift_s: false,
+                        last_mod_down_tick: 0,
                         ll_lctrl: false,
                         ll_rctrl: false,
                         ll_lalt: false,

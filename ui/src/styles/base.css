@@ -19,8 +19,9 @@ body {
   user-select: none;
 }
 
+html.overlay-html,
 body.overlay-body {
-  background: transparent;
+  background: transparent !important;
   overflow: hidden;
 }
 

@@ -20,6 +20,7 @@
   } from 'lucide-svelte';
   import {
     getCaptureImageDataUrl,
+    getCaptureMetadata,
     isTauriRuntime,
     screenshotClose,
     screenshotCopyPng,
@@ -133,10 +134,19 @@
 
   onMount(() => {
     let activeCaptureId = 0;
+    let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
     let unlistenOpen: (() => void) | null = null;
     let unlistenClear: (() => void) | null = null;
 
+    const clearFallbackTimer = () => {
+      if (fallbackTimer !== null) {
+        clearTimeout(fallbackTimer);
+        fallbackTimer = null;
+      }
+    };
+
     const resetOverlayState = () => {
+      clearFallbackTimer();
       activeCaptureId = 0;
       bgSource = null;
       meta = null;
@@ -150,12 +160,14 @@
       stepCounter = 1;
       cursor = { x: 0, y: 0, visible: false };
       if (canvasEl) {
-        canvasEl.width = 1;
-        canvasEl.height = 1;
+        const ctx = canvasEl.getContext('2d');
+        ctx?.clearRect(0, 0, canvasEl.width, canvasEl.height);
       }
     };
 
     const loadCapture = (m: CaptureMetadata) => {
+      if (activeCaptureId === m.capture_id && bgSource) return;
+      clearFallbackTimer();
       activeCaptureId = m.capture_id;
       meta = m;
       selection = null;
@@ -170,17 +182,36 @@
       activeColor = m.default_color || '#DC2626';
       strokeWidth = m.default_stroke_width || 3;
 
-      // Fast path: stream raw in-memory BMP over keycraft-capture:// with zero base64/PNG overhead
+      // Fast path: stream raw in-memory BMP over keycraft-capture:// with zero base64 overhead,
+      // plus automatic IPC data-URL fallback on error or 350ms stall.
       const img = new Image();
       img.crossOrigin = 'anonymous';
       let usedFallback = false;
+      let loaded = false;
+
+      const triggerDataUrlFallback = async () => {
+        if (usedFallback || loaded || activeCaptureId !== m.capture_id) return;
+        usedFallback = true;
+        clearFallbackTimer();
+        try {
+          const dataUrl = await getCaptureImageDataUrl();
+          if (dataUrl && !loaded && activeCaptureId === m.capture_id) {
+            img.crossOrigin = null;
+            img.src = dataUrl;
+          }
+        } catch {
+          // Capture may have already been dismissed
+        }
+      };
+
       img.onload = () => {
         if (activeCaptureId !== m.capture_id) return;
+        loaded = true;
+        clearFallbackTimer();
         bgSource = img;
         const { cssW, cssH } = syncCanvasScale();
         initSelectionForMode(m, cssW, cssH, scaleX, scaleY);
         redraw();
-        // Reveal only AFTER the fresh frame is painted onto the canvas (zero white/stale-frame flash!)
         void screenshotReveal(m.capture_id);
         // Re-sync one animation frame later in case Windows DPI/window resize settles right after show()
         requestAnimationFrame(() => {
@@ -192,14 +223,38 @@
           redraw();
         });
       };
-      img.onerror = async () => {
-        if (usedFallback || activeCaptureId !== m.capture_id) return;
-        usedFallback = true;
-        img.crossOrigin = null;
-        const dataUrl = await getCaptureImageDataUrl();
-        if (dataUrl && activeCaptureId === m.capture_id) img.src = dataUrl;
+      img.onerror = () => {
+        void triggerDataUrlFallback();
       };
+
+      fallbackTimer = setTimeout(() => {
+        void triggerDataUrlFallback();
+      }, 350);
       img.src = `http://keycraft-capture.localhost/frame?id=${m.capture_id}`;
+    };
+
+    const pullPendingIfNeeded = async () => {
+      if (!isTauriRuntime() || document.hidden) return;
+      try {
+        const fresh = await getCaptureMetadata();
+        if (fresh && fresh.capture_id !== activeCaptureId) {
+          loadCapture(fresh);
+        }
+      } catch {
+        // No pending capture active
+      }
+    };
+
+    const onWindowFocus = () => {
+      if (!bgSource) {
+        void pullPendingIfNeeded();
+      }
+    };
+
+    const onVisibilityChange = () => {
+      if (!document.hidden && !bgSource) {
+        void pullPendingIfNeeded();
+      }
     };
 
     (async () => {
@@ -270,11 +325,16 @@
 
     window.addEventListener('keydown', onKey);
     window.addEventListener('resize', onResize);
+    window.addEventListener('focus', onWindowFocus);
+    document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
+      clearFallbackTimer();
       unlistenOpen?.();
       unlistenClear?.();
       window.removeEventListener('keydown', onKey);
       window.removeEventListener('resize', onResize);
+      window.removeEventListener('focus', onWindowFocus);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   });
 

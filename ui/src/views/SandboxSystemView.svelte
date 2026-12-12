@@ -250,7 +250,7 @@
       updateInfo = await checkForUpdate();
     } catch (err) {
       updateInfo = {
-        current_version: status?.version ?? '0.1.17',
+        current_version: status?.version ?? '0.1.18',
         latest_version: null,
         update_available: false,
         release_url: null,
@@ -274,7 +274,7 @@
     } catch (err) {
       updateInfo = {
         ...(updateInfo ?? {
-          current_version: status?.version ?? '0.1.17',
+          current_version: status?.version ?? '0.1.18',
           latest_version: null,
           update_available: false,
           release_url: null,
@@ -376,7 +376,7 @@
     </SettingRow>
 
     <SettingRow
-      title={`Версия KeyCraft: v${status?.version ?? updateInfo?.current_version ?? '0.1.17'}`}
+      title={`Версия KeyCraft: v${status?.version ?? updateInfo?.current_version ?? '0.1.18'}`}
       description={updateInfo?.message ?? 'Проверка обновлений выполняется только с GitHub Releases (телеметрия отсутствует)'}
     >
       <div class="row-btns">
