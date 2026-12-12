@@ -1199,3 +1199,136 @@ fn t89_always_capitalize_first_word_option() {
     eng.reset_buffer();
     assert_eq!(type_word_and_space(&mut eng, "myVariable", Language::En), EngineAction::NoOp);
 }
+
+#[test]
+fn t90_remove_space_before_punctuation_ru_and_en() {
+    let mut eng = KeyCraftEngine::new(KeyCraftConfig::default());
+    let app = default_app();
+
+    // RU instant trim before `,`, `.`, `!`, `?`, `)`
+    for ch in [',', '.', '!', '?', ')'] {
+        eng.reset_buffer();
+        assert_eq!(type_word_and_space(&mut eng, "привет", Language::Ru), EngineAction::NoOp);
+        match eng.process(EngineInput::Char { ch, layout: Language::Ru }, &app) {
+            EngineAction::ReplaceText { backspace_count, text, .. } => {
+                assert_eq!(backspace_count, 2, "expected 2 backspaces for `{ch}`");
+                assert_eq!(text, ch.to_string());
+            }
+            other => panic!("expected instant space trim before `{ch}`, got {other:?}"),
+        }
+    }
+
+    // Multiple spaces before `,` -> all removed in one shot
+    eng.reset_buffer();
+    assert_eq!(type_word_and_space(&mut eng, "привет", Language::Ru), EngineAction::NoOp);
+    assert_eq!(eng.process(EngineInput::Space { layout: Language::Ru }, &app), EngineAction::NoOp);
+    assert_eq!(eng.process(EngineInput::Space { layout: Language::Ru }, &app), EngineAction::NoOp);
+    match eng.process(EngineInput::Char { ch: ',', layout: Language::Ru }, &app) {
+        EngineAction::ReplaceText { backspace_count, text, .. } => {
+            assert_eq!(backspace_count, 4);
+            assert_eq!(text, ",");
+        }
+        other => panic!("expected 3 spaces removed before comma, got {other:?}"),
+    }
+
+    // Sentence capitalization still triggers after trimmed `.` + Space
+    eng.reset_buffer();
+    assert_eq!(type_word_and_space(&mut eng, "привет", Language::Ru), EngineAction::NoOp);
+    assert_replaced(eng.process(EngineInput::Char { ch: '.', layout: Language::Ru }, &app), ".");
+    assert_eq!(eng.process(EngineInput::Space { layout: Language::Ru }, &app), EngineAction::NoOp);
+    assert_replaced(type_word_and_space(&mut eng, "мир", Language::Ru), "Мир ");
+
+    // RU & EN delimiter trim for `:`, `;`, and EN `,`, `.`, `...`
+    for (word, punct, layout) in [
+        ("пример", ":", Language::Ru),
+        ("один", ";", Language::Ru),
+        ("hello", ",", Language::En),
+        ("hello", ".", Language::En),
+        ("hello", "...", Language::En),
+        ("hello", ":", Language::En),
+        ("hello", ";", Language::En),
+    ] {
+        eng.reset_buffer();
+        assert_eq!(type_word_and_space(&mut eng, word, layout), EngineAction::NoOp);
+        match type_word_and_space(&mut eng, punct, layout) {
+            EngineAction::ReplaceText { backspace_count, text, .. } => {
+                assert_eq!(backspace_count, 1 + punct.chars().count() + 1);
+                assert_eq!(text, format!("{punct} "));
+            }
+            other => panic!("expected delimiter trim for `{word} {punct}`, got {other:?}"),
+        }
+    }
+
+    // Works seamlessly with retroactive prefix (`F , ns ` -> `А, ты `)
+    eng.reset_buffer();
+    assert_eq!(type_word_and_space(&mut eng, "F", Language::En), EngineAction::NoOp);
+    assert_replaced(type_word_and_space(&mut eng, ",", Language::En), ", ");
+    match type_word_and_space(&mut eng, "ns", Language::En) {
+        EngineAction::ReplaceText { backspace_count, text, .. } => {
+            assert_eq!(backspace_count, 6); // `F, ns `
+            assert_eq!(text, "А, ты ");
+        }
+        other => panic!("expected retroactive `А, ты `, got {other:?}"),
+    }
+
+    // Escape Undo restores the removed space
+    eng.reset_buffer();
+    assert_eq!(type_word_and_space(&mut eng, "привет", Language::Ru), EngineAction::NoOp);
+    assert_replaced(eng.process(EngineInput::Char { ch: ',', layout: Language::Ru }, &app), ",");
+    assert_replaced(eng.process(EngineInput::UndoLast, &app), " ,");
+}
+
+#[test]
+fn t91_remove_space_before_punctuation_guards_and_toggle() {
+    let mut eng = KeyCraftEngine::new(KeyCraftConfig::default());
+    let app = default_app();
+
+    // Emoticons `:)` and `;)` must NOT have their leading space removed
+    for emoticon in [":)", ";)"] {
+        eng.reset_buffer();
+        assert_eq!(type_word_and_space(&mut eng, "привет", Language::Ru), EngineAction::NoOp);
+        assert_eq!(type_word_and_space(&mut eng, emoticon, Language::Ru), EngineAction::NoOp);
+    }
+
+    // EN->RU words starting with `,` (`был`) or `;` (`жизни`) must NOT collide and must still switch!
+    eng.reset_buffer();
+    assert_eq!(type_word_and_space(&mut eng, "Z", Language::En), EngineAction::NoOp);
+    assert_replaced(type_word_and_space(&mut eng, ",sk", Language::En), "Я был ");
+
+    eng.reset_buffer();
+    assert_eq!(type_word_and_space(&mut eng, "d", Language::En), EngineAction::NoOp);
+    assert_replaced(type_word_and_space(&mut eng, ";bpyb", Language::En), "в жизни ");
+
+    // Paths (`..`, `.env`), opening brackets `(`, and leading indentation stay untouched
+    eng.reset_buffer();
+    assert_eq!(type_word_and_space(&mut eng, "open", Language::En), EngineAction::NoOp);
+    assert_eq!(type_word_and_space(&mut eng, ".env", Language::En), EngineAction::NoOp);
+
+    eng.reset_buffer();
+    assert_eq!(type_word_and_space(&mut eng, "cd", Language::En), EngineAction::NoOp);
+    assert_eq!(type_word_and_space(&mut eng, "..", Language::En), EngineAction::NoOp);
+
+    eng.reset_buffer();
+    assert_eq!(eng.process(EngineInput::Space { layout: Language::Ru }, &app), EngineAction::NoOp);
+    assert_eq!(eng.process(EngineInput::Space { layout: Language::Ru }, &app), EngineAction::NoOp);
+    assert_eq!(eng.process(EngineInput::Char { ch: '.', layout: Language::Ru }, &app), EngineAction::NoOp);
+
+    // IDE rule (`Code.exe`, `disable_lists = true`) automatically disables punctuation space trimming
+    let ide_app = ActiveAppState {
+        process_name: "Code.exe".to_string(),
+        is_password_field: false,
+    };
+    eng.reset_buffer();
+    for ch in "hello".chars() {
+        assert_eq!(eng.process(EngineInput::Char { ch, layout: Language::En }, &ide_app), EngineAction::NoOp);
+    }
+    assert_eq!(eng.process(EngineInput::Space { layout: Language::En }, &ide_app), EngineAction::NoOp);
+    assert_eq!(eng.process(EngineInput::Char { ch: '!', layout: Language::En }, &ide_app), EngineAction::NoOp);
+
+    // Explicit config toggle off disables it everywhere
+    let mut cfg = KeyCraftConfig::default();
+    cfg.lists_case.remove_space_before_punctuation = false;
+    let mut eng_off = KeyCraftEngine::new(cfg);
+    assert_eq!(type_word_and_space(&mut eng_off, "привет", Language::Ru), EngineAction::NoOp);
+    assert_eq!(eng_off.process(EngineInput::Char { ch: ',', layout: Language::Ru }, &app), EngineAction::NoOp);
+}

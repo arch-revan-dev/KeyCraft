@@ -83,6 +83,53 @@ impl InputBuffer {
         &self.line
     }
 
+    /// Count consecutive trailing ASCII spaces at the end of `self.line`, ONLY if preceded by
+    /// at least one non-whitespace character on the same line (never eats leading indentation).
+    #[must_use]
+    pub fn trailing_spaces_after_text(&self) -> usize {
+        count_trailing_spaces_after_text(&self.line)
+    }
+
+    /// Count consecutive ASCII spaces immediately preceding `self.word` in `self.line`,
+    /// ONLY if preceded by at least one non-whitespace character on the same line.
+    #[must_use]
+    pub fn trailing_spaces_before_current_word(&self) -> usize {
+        if self.overflowed || self.word.is_empty() {
+            return 0;
+        }
+        let Some(prefix) = self.line.strip_suffix(&self.word) else {
+            return 0;
+        };
+        count_trailing_spaces_after_text(prefix)
+    }
+
+    /// Remove `count` trailing ASCII spaces from `self.line`.
+    pub fn trim_line_trailing_spaces(&mut self, count: usize) {
+        for _ in 0..count {
+            if self.line.ends_with(' ') {
+                self.line.pop();
+            } else {
+                break;
+            }
+        }
+        self.last_char = self.word.chars().last().or_else(|| self.line.chars().last());
+    }
+
+    /// Remove `spaces` ASCII spaces sitting immediately before the last `tail_bytes` bytes of `self.line`.
+    pub fn trim_line_spaces_before_tail(&mut self, tail_bytes: usize, spaces: usize) {
+        if spaces == 0 || self.line.len() < tail_bytes + spaces {
+            return;
+        }
+        let end = self.line.len() - tail_bytes;
+        let start = end - spaces;
+        if self.line.is_char_boundary(start)
+            && self.line.is_char_boundary(end)
+            && self.line[start..end].bytes().all(|b| b == b' ')
+        {
+            self.line.drain(start..end);
+        }
+    }
+
     #[must_use]
     pub fn last_char(&self) -> Option<char> {
         self.last_char
@@ -145,5 +192,15 @@ impl InputBuffer {
         self.last_char = None;
         self.sentence_start = false;
         self.overflowed = false;
+    }
+}
+
+fn count_trailing_spaces_after_text(s: &str) -> usize {
+    let trimmed = s.trim_end_matches(' ');
+    let spaces = s.len() - trimmed.len();
+    if spaces > 0 && trimmed.chars().any(|c| !c.is_whitespace()) {
+        spaces
+    } else {
+        0
     }
 }

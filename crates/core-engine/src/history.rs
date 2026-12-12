@@ -12,6 +12,7 @@ pub enum CorrectionKind {
     TypoFix,
     Snippet,
     AutoCapitalize,
+    PunctuationSpacing,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -290,6 +290,48 @@ impl KeyCraftEngine {
                     self.skip_next_auto_for_word = None;
                 }
                 self.history.clear_last();
+
+                // Instant removal of space(s) immediately before unambiguous punctuation marks
+                // (e.g. `привет ,` -> `привет,`, `как дела ?` -> `как дела?`, `привет (мир )` -> `привет (мир)`).
+                // Layout-ambiguous keys in EN (`,`, `.`, `;`, `:`, `]`) and emoticon starters (`:`, `;`)
+                // are handled on delimiter so EN->RU words (`,sk` -> `был`) and `:)` / `;)` are never broken.
+                if allow_lists
+                    && self.config.lists_case.remove_space_before_punctuation
+                    && self.buffer.current_word().is_empty()
+                    && is_instant_trim_punctuation(ch, layout)
+                {
+                    let spaces_before = self.buffer.trailing_spaces_after_text();
+                    if spaces_before > 0 {
+                        self.buffer.trim_line_trailing_spaces(spaces_before);
+                        self.buffer.push_line_char(ch);
+                        self.buffer.set_last_char(Some(ch));
+                        self.clear_pending_prefix();
+                        if matches!(ch, '.' | '!' | '?')
+                            && self.config.lists_case.auto_capitalize_sentences
+                        {
+                            self.buffer.set_sentence_start(true);
+                        }
+                        let mut orig = " ".repeat(spaces_before);
+                        orig.push(ch);
+                        let repl = ch.to_string();
+                        self.history.record(UndoRecord {
+                            original_word: orig,
+                            replaced_word: repl.clone(),
+                            trailing_delimiter: None,
+                            restore_layout: None,
+                            kind: CorrectionKind::PunctuationSpacing,
+                        });
+                        return EngineAction::ReplaceText {
+                            backspace_count: spaces_before + 1,
+                            text: repl,
+                            switch_layout: None,
+                            reason: "удаление пробела перед знаком препинания".to_string(),
+                            elapsed_us: started.elapsed().as_micros() as u64,
+                            auto_learned_word: None,
+                        };
+                    }
+                }
+
                 self.buffer.push_word_char(ch);
 
                 // Check Instant snippets on suffix of current word buffer.
@@ -329,6 +371,7 @@ impl KeyCraftEngine {
                     allow_layout,
                     allow_typos,
                     allow_snippets,
+                    allow_lists,
                     started,
                 )
             }
@@ -341,6 +384,7 @@ impl KeyCraftEngine {
                     allow_layout,
                     allow_typos,
                     allow_snippets,
+                    allow_lists,
                     started,
                 )
             }
@@ -388,6 +432,7 @@ impl KeyCraftEngine {
                     allow_layout,
                     allow_typos,
                     false,
+                    allow_lists,
                     started,
                 );
                 self.buffer.clear_line();
@@ -407,8 +452,10 @@ impl KeyCraftEngine {
         allow_layout: bool,
         allow_typos: bool,
         allow_snippets: bool,
+        allow_lists: bool,
         started: Instant,
     ) -> EngineAction {
+        let spaces_before_word = self.buffer.trailing_spaces_before_current_word();
         let word = self.buffer.commit_word();
         self.buffer.push_line_char(delimiter);
         self.buffer.set_last_char(Some(delimiter));
@@ -439,6 +486,47 @@ impl KeyCraftEngine {
                 let _ = layout;
                 return EngineAction::NoOp;
             }
+        }
+
+        // 0. Remove space(s) before standalone punctuation tokens (`hello , `, `пример : `, `один ; `, `hello ... `)
+        if allow_lists
+            && self.config.lists_case.remove_space_before_punctuation
+            && spaces_before_word > 0
+            && is_delimiter_trim_punctuation_token(&word)
+        {
+            self.buffer
+                .trim_line_spaces_before_tail(word.len() + delimiter.len_utf8(), spaces_before_word);
+            if delimiter == ' ' && spaces_before_word == 1 {
+                if let Some(last_tok) = self.pending_prefix.last_mut() {
+                    last_tok.text.push_str(&word);
+                }
+            } else {
+                self.clear_pending_prefix();
+            }
+
+            let mut orig = " ".repeat(spaces_before_word);
+            orig.push_str(&word);
+            let mut out_text = word.clone();
+            out_text.push(delimiter);
+
+            self.buffer.update_last_completed_word(&word);
+            self.just_replaced_last_word = true;
+            self.history.record(UndoRecord {
+                original_word: orig,
+                replaced_word: word.clone(),
+                trailing_delimiter: Some(delimiter),
+                restore_layout: None,
+                kind: CorrectionKind::PunctuationSpacing,
+            });
+
+            return EngineAction::ReplaceText {
+                backspace_count: spaces_before_word + word.chars().count() + 1,
+                text: out_text,
+                switch_layout: None,
+                reason: "удаление пробела перед знаком препинания".to_string(),
+                elapsed_us: started.elapsed().as_micros() as u64,
+                auto_learned_word: None,
+            };
         }
 
         // 1. Snippets on Space / Tab
@@ -857,4 +945,38 @@ impl KeyCraftEngine {
 
 fn is_trailing_punctuation(ch: char) -> bool {
     matches!(ch, '.' | ',' | '!' | '?' | ';' | ':' | ')' | ']' | '»' | '"')
+}
+
+/// Punctuation marks safe to trim immediately on keystroke (without colliding with EN->RU word
+/// starts like `,sk` / `;bpyb` or emoticons like `:)` / `;)`).
+fn is_instant_trim_punctuation(ch: char, layout: Language) -> bool {
+    match ch {
+        '!' | '?' | ')' | '»' | '…' => true,
+        ',' | '.' => layout == Language::Ru,
+        _ => false,
+    }
+}
+
+/// Standalone punctuation tokens whose preceding spaces are removed on delimiter (`Space`/`Enter`/`Tab`).
+fn is_delimiter_trim_punctuation_token(word: &str) -> bool {
+    let char_count = word.chars().count();
+    if char_count == 0 || char_count > 4 {
+        return false;
+    }
+    if word == ".." || word.starts_with(":)") || word.starts_with(";)") {
+        return false;
+    }
+    if char_count == 1 {
+        return matches!(
+            word.chars().next(),
+            Some(',' | '.' | '!' | '?' | ';' | ':' | ')' | ']' | '»' | '…')
+        );
+    }
+    word == "..."
+        || word.chars().all(|c| matches!(c, '!' | '?' | '…'))
+        || (matches!(word.chars().next(), Some(')' | ']' | '»'))
+            && word
+                .chars()
+                .skip(1)
+                .all(|c| matches!(c, ',' | '.' | '!' | '?' | ';' | ':')))
 }

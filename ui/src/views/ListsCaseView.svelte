@@ -54,6 +54,17 @@
         onchange={(v) => patch((c) => (c.lists_case.always_capitalize_first = v))}
       />
     </SettingRow>
+
+    <SettingRow
+      title="Убирать пробелы перед знаками препинания"
+      description="Удаляет лишние пробелы перед знаками , . ! ? ; : ) ] » … без искажения смайликов :) и слов вроде «был» в EN-раскладке"
+    >
+      <Toggle
+        checked={config.lists_case.remove_space_before_punctuation}
+        ariaLabel="Убирать пробелы перед знаками препинания"
+        onchange={(v) => patch((c) => (c.lists_case.remove_space_before_punctuation = v))}
+      />
+    </SettingRow>
   </SettingGroup>
 
   <SettingGroup title="Умные списки">
