@@ -23,7 +23,7 @@
 
   let { config, status, onupdate, onrefreshStatus }: Props = $props();
 
-  const PALETTE = ['#DC2626', '#D97706', '#16A34A', '#2563EB', '#18181B', '#FFFFFF'];
+  const PALETTE = ['#DC2626', '#EA580C', '#EAB308', '#16A34A', '#2563EB', '#9333EA', '#18181B', '#FFFFFF'];
   const DEFAULT_HOTKEYS = createDefaultConfig().hotkeys;
 
   let osSnippingEnabled = $state(false);
@@ -138,7 +138,7 @@
       />
     </SettingRow>
 
-    <SettingRow title="Цвет аннотаций по умолчанию" description="6 спокойных читаемых цветов без неоновых оттенков">
+    <SettingRow title="Цвет аннотаций по умолчанию" description="8 контрастных студийных цветов для кисти, стрелок, маркера и текста">
       <div class="swatches">
         {#each PALETTE as color}
           <button
@@ -153,12 +153,13 @@
       </div>
     </SettingRow>
 
-    <SettingRow title="Толщина линий по умолчанию" description="Применяется к стрелкам, рамкам, линиям и эллипсам">
+    <SettingRow title="Толщина линий по умолчанию" description="Применяется к кисти, стрелкам, рамкам, линиям и размеру текста">
       <SegmentedControl
         options={[
           { value: '2', label: 'Тонкая (2px)' },
           { value: '3', label: 'Средняя (3px)' },
           { value: '5', label: 'Толстая (5px)' },
+          { value: '9', label: 'Жирная (9px)' },
         ]}
         value={String(config.screenshot.default_stroke_width)}
         onchange={(v) => patch((c) => (c.screenshot.default_stroke_width = Number(v)))}

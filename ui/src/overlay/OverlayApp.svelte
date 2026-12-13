@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { listen } from '@tauri-apps/api/event';
   import {
+    Pencil,
     ArrowUpRight,
     Square,
     Circle,
@@ -13,10 +14,14 @@
     Droplets,
     Undo2,
     Redo2,
+    Trash2,
+    Crop,
     Copy,
     Save,
     Pin,
+    Check,
     X,
+    GripHorizontal,
   } from 'lucide-svelte';
   import {
     getCaptureImageDataUrl,
@@ -32,24 +37,67 @@
   import type { CaptureMetadata } from '../lib/types';
   import {
     CALM_COLORS,
+    STROKE_WIDTHS,
+    constrainPoint,
     drawAnnotation,
     exportSelectionToPng,
+    getTextFontSize,
     normalizeRect,
     type AnnotationItem,
     type AnnotationTool,
     type SelectionBox,
   } from './canvasEngine';
 
+  type ResizeHandle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w' | 'move';
+
+  const TOOL_STORAGE_KEY = 'kc_overlay_last_tool';
+  const HANDLE_RADIUS = 4.5;
+  const HANDLE_HIT = 10;
+  const MIN_SEL_SIZE = 12;
+
+  const TOOLS: {
+    id: AnnotationTool;
+    label: string;
+    shortcut: string;
+    code: string;
+    altCode: string;
+    icon: typeof Pencil;
+  }[] = [
+    { id: 'pen', label: 'Кисть', shortcut: '1 / P', code: 'Digit1', altCode: 'KeyP', icon: Pencil },
+    { id: 'arrow', label: 'Стрелка', shortcut: '2 / A', code: 'Digit2', altCode: 'KeyA', icon: ArrowUpRight },
+    { id: 'rect', label: 'Прямоугольник', shortcut: '3 / R', code: 'Digit3', altCode: 'KeyR', icon: Square },
+    { id: 'ellipse', label: 'Эллипс', shortcut: '4 / E', code: 'Digit4', altCode: 'KeyE', icon: Circle },
+    { id: 'line', label: 'Линия', shortcut: '5 / L', code: 'Digit5', altCode: 'KeyL', icon: Minus },
+    { id: 'highlighter', label: 'Маркер', shortcut: '6 / H', code: 'Digit6', altCode: 'KeyH', icon: Highlighter },
+    { id: 'text', label: 'Текст', shortcut: '7 / T', code: 'Digit7', altCode: 'KeyT', icon: Type },
+    { id: 'step', label: 'Нумерация 1, 2, 3', shortcut: '8 / N', code: 'Digit8', altCode: 'KeyN', icon: Hash },
+    { id: 'pixelate', label: 'Пикселизация', shortcut: '9 / X', code: 'Digit9', altCode: 'KeyX', icon: Grid2x2 },
+    { id: 'blur', label: 'Размытие', shortcut: '0 / G', code: 'Digit0', altCode: 'KeyG', icon: Droplets },
+  ];
+
+  function loadInitialTool(): AnnotationTool {
+    try {
+      const saved = localStorage.getItem(TOOL_STORAGE_KEY) as AnnotationTool | null;
+      if (saved && TOOLS.some((t) => t.id === saved)) return saved;
+    } catch {
+      // Ignore storage errors
+    }
+    return 'pen';
+  }
+
+  let rootEl = $state<HTMLDivElement | null>(null);
   let canvasEl = $state<HTMLCanvasElement | null>(null);
   let loupeEl = $state<HTMLCanvasElement | null>(null);
   let bgSource: HTMLImageElement | HTMLCanvasElement | null = null;
+  let bakedCanvas: HTMLCanvasElement | null = null;
+  let rafId: number | null = null;
   let scaleX = $state(1);
   let scaleY = $state(1);
 
   let meta = $state<CaptureMetadata | null>(null);
   let selection = $state<SelectionBox | null>(null);
   let phase = $state<'selecting' | 'annotating'>('selecting');
-  let activeTool = $state<AnnotationTool>('arrow');
+  let activeTool = $state<AnnotationTool>(loadInitialTool());
   let activeColor = $state<string>('#DC2626');
   let strokeWidth = $state<number>(3);
 
@@ -59,31 +107,78 @@
   let nextId = 1;
   let stepCounter = 1;
 
-  let draggingSelection = false;
+  let draggingSelection = $state(false);
   let dragStart = { x: 0, y: 0 };
+  let activeResize = $state<ResizeHandle | null>(null);
+  let resizeOriginSel: SelectionBox | null = null;
+  let resizeStart = { x: 0, y: 0 };
+  let hoverHandle = $state<ResizeHandle | null>(null);
+  let spaceHeld = $state(false);
   let cursor = $state({ x: 0, y: 0, visible: false });
 
-  let textPrompt = $state<{ x: number; y: number; value: string } | null>(null);
-  let textInputEl = $state<HTMLInputElement | null>(null);
-  let toolbarWidth = $state(680);
+  let textPrompt = $state<{ id: number; x: number; y: number; value: string } | null>(null);
+  let textPromptSeq = 0;
+  let textInputEl = $state<HTMLTextAreaElement | null>(null);
+  let draggingText = false;
+  let textDragOffset = { x: 0, y: 0 };
 
+  let toolbarWidth = $state(860);
+  let toolbarHeight = $state(42);
+  let viewportW = $state(typeof window !== 'undefined' ? window.innerWidth : 1280);
+  let viewportH = $state(typeof window !== 'undefined' ? window.innerHeight : 720);
+
+  let lastFocusedPromptId = 0;
   $effect(() => {
-    if (textPrompt && textInputEl) {
-      textInputEl.focus();
+    const prompt = textPrompt;
+    const el = textInputEl;
+    if (prompt && el && prompt.id !== lastFocusedPromptId) {
+      lastFocusedPromptId = prompt.id;
+      requestAnimationFrame(() => {
+        el.focus();
+        resizeTextArea(el);
+      });
+    } else if (!prompt) {
+      lastFocusedPromptId = 0;
     }
   });
 
-  const TOOLS: { id: AnnotationTool; label: string; icon: typeof ArrowUpRight }[] = [
-    { id: 'arrow', label: 'Стрелка', icon: ArrowUpRight },
-    { id: 'rect', label: 'Прямоугольник', icon: Square },
-    { id: 'ellipse', label: 'Эллипс', icon: Circle },
-    { id: 'line', label: 'Линия', icon: Minus },
-    { id: 'highlighter', label: 'Маркер', icon: Highlighter },
-    { id: 'text', label: 'Текст', icon: Type },
-    { id: 'step', label: 'Шаг 1, 2, 3', icon: Hash },
-    { id: 'pixelate', label: 'Пикселизация', icon: Grid2x2 },
-    { id: 'blur', label: 'Размытие (Gaussian Blur)', icon: Droplets },
-  ];
+  function selectTool(tool: AnnotationTool) {
+    commitTextPrompt();
+    activeTool = tool;
+    try {
+      localStorage.setItem(TOOL_STORAGE_KEY, tool);
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
+  function resizeTextArea(el: HTMLTextAreaElement | null) {
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.max(28, el.scrollHeight)}px`;
+    const lines = el.value.split('\n');
+    const longest = Math.max(8, ...lines.map((l) => l.length));
+    const fontSize = getTextFontSize(strokeWidth);
+    const desiredW = Math.min(Math.max(150, longest * fontSize * 0.64 + 28), Math.max(180, viewportW - 40));
+    el.style.width = `${Math.round(desiredW)}px`;
+  }
+
+  function stepStrokeWidth(delta: number) {
+    let closestIdx = 0;
+    let bestDist = Infinity;
+    for (let i = 0; i < STROKE_WIDTHS.length; i++) {
+      const dist = Math.abs(STROKE_WIDTHS[i] - strokeWidth);
+      if (dist < bestDist) {
+        bestDist = dist;
+        closestIdx = i;
+      }
+    }
+    const nextIdx = Math.max(0, Math.min(STROKE_WIDTHS.length - 1, closestIdx + delta));
+    strokeWidth = STROKE_WIDTHS[nextIdx];
+    if (textPrompt && textInputEl) {
+      requestAnimationFrame(() => resizeTextArea(textInputEl));
+    }
+  }
 
   function createDevPreviewBackdrop(w: number, h: number): HTMLCanvasElement {
     const c = document.createElement('canvas');
@@ -93,7 +188,6 @@
     ctx.fillStyle = '#EAEAE7';
     ctx.fillRect(0, 0, w, h);
 
-    // Subtle studio desktop mockup for visual inspection in dev server
     ctx.fillStyle = '#FFFFFF';
     ctx.strokeStyle = 'rgba(0,0,0,0.1)';
     ctx.lineWidth = 1;
@@ -105,7 +199,7 @@
     ctx.fillText('KeyCraft Screenshot Preview Canvas', 112, 108);
     ctx.fillStyle = '#636369';
     ctx.font = '13px "Cascadia Code", monospace';
-    ctx.fillText('api_token = "kc_demo_49a8f12c9b0e"   // Попробуйте размытие или пикселизацию', 112, 144);
+    ctx.fillText('api_token = "kc_demo_49a8f12c9b0e"   // Попробуйте кисть, текст или размытие', 112, 144);
     ctx.fillText('email     = "team@keycraft.local"', 112, 170);
     return c;
   }
@@ -113,6 +207,8 @@
   function syncCanvasScale(): { cssW: number; cssH: number } {
     const cssW = Math.max(1, window.innerWidth);
     const cssH = Math.max(1, window.innerHeight);
+    viewportW = cssW;
+    viewportH = cssH;
     if (canvasEl && bgSource) {
       const physW =
         bgSource instanceof HTMLImageElement
@@ -132,6 +228,49 @@
     return { cssW, cssH };
   }
 
+  function rebuildBakedCanvas() {
+    if (!canvasEl || !bgSource) {
+      bakedCanvas = null;
+      return;
+    }
+    const physW = canvasEl.width;
+    const physH = canvasEl.height;
+    if (physW < 1 || physH < 1) return;
+
+    if (!bakedCanvas) {
+      bakedCanvas = document.createElement('canvas');
+    }
+    if (bakedCanvas.width !== physW || bakedCanvas.height !== physH) {
+      bakedCanvas.width = physW;
+      bakedCanvas.height = physH;
+    }
+    const bctx = bakedCanvas.getContext('2d');
+    if (!bctx) return;
+
+    bctx.setTransform(1, 0, 0, 1, 0, 0);
+    bctx.imageSmoothingEnabled = false;
+    bctx.clearRect(0, 0, physW, physH);
+    bctx.drawImage(bgSource, 0, 0, physW, physH);
+
+    if (annotations.length > 0) {
+      bctx.save();
+      bctx.setTransform(scaleX, 0, 0, scaleY, 0, 0);
+      bctx.imageSmoothingEnabled = true;
+      for (const item of annotations) {
+        drawAnnotation(bctx, item, 0, 0, scaleX, scaleY, false);
+      }
+      bctx.restore();
+    }
+  }
+
+  function scheduleRedraw() {
+    if (rafId !== null) return;
+    rafId = requestAnimationFrame(() => {
+      rafId = null;
+      redraw();
+    });
+  }
+
   onMount(() => {
     let activeCaptureId = 0;
     let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
@@ -147,8 +286,13 @@
 
     const resetOverlayState = () => {
       clearFallbackTimer();
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
       activeCaptureId = 0;
       bgSource = null;
+      bakedCanvas = null;
       meta = null;
       selection = null;
       phase = 'selecting';
@@ -157,6 +301,10 @@
       draftItem = null;
       textPrompt = null;
       draggingSelection = false;
+      activeResize = null;
+      hoverHandle = null;
+      spaceHeld = false;
+      draggingText = false;
       stepCounter = 1;
       cursor = { x: 0, y: 0, visible: false };
       if (canvasEl) {
@@ -177,13 +325,15 @@
       draftItem = null;
       textPrompt = null;
       draggingSelection = false;
+      activeResize = null;
+      hoverHandle = null;
+      spaceHeld = false;
+      draggingText = false;
       stepCounter = 1;
       cursor = { x: 0, y: 0, visible: false };
       activeColor = m.default_color || '#DC2626';
       strokeWidth = m.default_stroke_width || 3;
 
-      // Fast path: stream raw in-memory BMP over keycraft-capture:// with zero base64 overhead,
-      // plus automatic IPC data-URL fallback on error or 350ms stall.
       const img = new Image();
       img.crossOrigin = 'anonymous';
       let usedFallback = false;
@@ -211,15 +361,16 @@
         bgSource = img;
         const { cssW, cssH } = syncCanvasScale();
         initSelectionForMode(m, cssW, cssH, scaleX, scaleY);
+        rebuildBakedCanvas();
         redraw();
         void screenshotReveal(m.capture_id);
-        // Re-sync one animation frame later in case Windows DPI/window resize settles right after show()
         requestAnimationFrame(() => {
           if (activeCaptureId !== m.capture_id) return;
           const next = syncCanvasScale();
           if (m.mode === 'fullscreen' || m.mode === 'window') {
             initSelectionForMode(m, next.cssW, next.cssH, scaleX, scaleY);
           }
+          rebuildBakedCanvas();
           redraw();
         });
       };
@@ -292,8 +443,9 @@
         const physH = Math.round(cssH * dpr);
         bgSource = createDevPreviewBackdrop(physW, physH);
         syncCanvasScale();
-        selection = { x: 96, y: 74, w: Math.min(540, cssW - 192), h: Math.min(240, cssH - 200) };
+        selection = { x: 96, y: 74, w: Math.min(640, cssW - 192), h: Math.min(320, cssH - 200) };
         phase = 'annotating';
+        rebuildBakedCanvas();
         redraw();
       }
     })();
@@ -304,51 +456,113 @@
       if (meta && (meta.mode === 'fullscreen' || meta.mode === 'window') && annotations.length === 0) {
         initSelectionForMode(meta, cssW, cssH, scaleX, scaleY);
       }
+      rebuildBakedCanvas();
       redraw();
     };
 
-    const onKey = (e: KeyboardEvent) => {
-      if (textPrompt) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (textPrompt) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          textPrompt = null;
+        }
+        return;
+      }
+
+      if (e.code === 'Space' && !e.repeat) {
+        spaceHeld = true;
+        return;
+      }
+
       const mod = e.ctrlKey || e.metaKey;
-      const isZ = e.code === 'KeyZ' || e.key.toLowerCase() === 'z';
-      const isY = e.code === 'KeyY' || e.key.toLowerCase() === 'y';
-      const isC = e.code === 'KeyC' || e.key.toLowerCase() === 'c';
-      const isS = e.code === 'KeyS' || e.key.toLowerCase() === 's';
 
       if (e.key === 'Escape') {
         e.preventDefault();
         screenshotClose();
-      } else if (mod && isZ) {
+        return;
+      }
+
+      if (mod && e.code === 'KeyA') {
+        e.preventDefault();
+        selection = { x: 0, y: 0, w: viewportW, h: viewportH };
+        phase = 'annotating';
+        redraw();
+        return;
+      }
+
+      if (mod && e.code === 'KeyZ') {
         e.preventDefault();
         if (e.shiftKey) redo();
         else undo();
-      } else if (mod && isY) {
+        return;
+      }
+
+      if (mod && e.code === 'KeyY') {
         e.preventDefault();
         redo();
-      } else if (e.key === 'Enter' || (mod && isC)) {
+        return;
+      }
+
+      if (e.key === 'Enter' || (mod && e.code === 'KeyC')) {
         if (selection && selection.w > 4 && selection.h > 4) {
           e.preventDefault();
           handleCopy();
         }
-      } else if (mod && isS) {
+        return;
+      }
+
+      if (mod && e.code === 'KeyS') {
         if (selection && selection.w > 4 && selection.h > 4) {
           e.preventDefault();
           handleSave();
         }
+        return;
+      }
+
+      if (mod || e.altKey) return;
+
+      if (e.code === 'BracketLeft') {
+        e.preventDefault();
+        stepStrokeWidth(-1);
+        return;
+      }
+
+      if (e.code === 'BracketRight') {
+        e.preventDefault();
+        stepStrokeWidth(1);
+        return;
+      }
+
+      // Layout-independent tool shortcuts (work on both RU and EN layouts)
+      if (phase === 'annotating') {
+        const matched = TOOLS.find((t) => t.code === e.code || t.altCode === e.code);
+        if (matched) {
+          e.preventDefault();
+          selectTool(matched.id);
+        }
       }
     };
 
-    window.addEventListener('keydown', onKey);
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space') {
+        spaceHeld = false;
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
     window.addEventListener('resize', onResize);
     window.addEventListener('focus', onWindowFocus);
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       clearFallbackTimer();
+      if (rafId !== null) cancelAnimationFrame(rafId);
       delete kcWin.__kcLoadPending;
       delete kcWin.__kcClearOverlay;
       unlistenOpen?.();
       unlistenClear?.();
-      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('resize', onResize);
       window.removeEventListener('focus', onWindowFocus);
       document.removeEventListener('visibilitychange', onVisibilityChange);
@@ -366,7 +580,6 @@
       selection = { x: 0, y: 0, w: cssW, h: cssH };
       phase = 'annotating';
     } else if (m.mode === 'window' && m.active_window_rect) {
-      // Convert physical DWM extended frame bounds cleanly into CSS logical pixels
       const r = m.active_window_rect;
       const rawX = (r.x - m.origin_x) / sx;
       const rawY = (r.y - m.origin_y) / sy;
@@ -386,6 +599,66 @@
     }
   }
 
+  function getHandleCoords(s: SelectionBox): Record<Exclude<ResizeHandle, 'move'>, { x: number; y: number }> {
+    const mx = s.x + s.w / 2;
+    const my = s.y + s.h / 2;
+    return {
+      nw: { x: s.x, y: s.y },
+      n: { x: mx, y: s.y },
+      ne: { x: s.x + s.w, y: s.y },
+      e: { x: s.x + s.w, y: my },
+      se: { x: s.x + s.w, y: s.y + s.h },
+      s: { x: mx, y: s.y + s.h },
+      sw: { x: s.x, y: s.y + s.h },
+      w: { x: s.x, y: my },
+    };
+  }
+
+  function hitTestSelectionHandle(x: number, y: number, s: SelectionBox): ResizeHandle | null {
+    const handles = getHandleCoords(s);
+    const order: Exclude<ResizeHandle, 'move'>[] = ['nw', 'ne', 'se', 'sw', 'n', 'e', 's', 'w'];
+    for (const h of order) {
+      const pt = handles[h];
+      if (Math.hypot(x - pt.x, y - pt.y) <= HANDLE_HIT) {
+        return h;
+      }
+    }
+    return null;
+  }
+
+  function cursorForHandle(h: ResizeHandle | null): string {
+    switch (h) {
+      case 'nw':
+      case 'se':
+        return 'nwse-resize';
+      case 'ne':
+      case 'sw':
+        return 'nesw-resize';
+      case 'n':
+      case 's':
+        return 'ns-resize';
+      case 'e':
+      case 'w':
+        return 'ew-resize';
+      case 'move':
+        return 'move';
+      default:
+        return '';
+    }
+  }
+
+  const rootCursor = $derived.by(() => {
+    if (activeResize) return cursorForHandle(activeResize);
+    if (phase === 'selecting') return 'crosshair';
+    if (spaceHeld && selection && pointInSelection(cursor.x, cursor.y)) return 'move';
+    if (hoverHandle) return cursorForHandle(hoverHandle);
+    if (selection && pointInSelection(cursor.x, cursor.y)) {
+      if (activeTool === 'text') return 'text';
+      return 'crosshair';
+    }
+    return 'default';
+  });
+
   function redraw() {
     if (!canvasEl || !bgSource) return;
     const ctx = canvasEl.getContext('2d');
@@ -396,18 +669,17 @@
     const cssW = physW / scaleX;
     const cssH = physH / scaleY;
 
-    // 1. Draw desktop capture at 1:1 native physical pixel resolution (zero downscaling/blur)
+    // 1. Draw clean desktop capture at 1:1 native physical pixel resolution
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.imageSmoothingEnabled = false;
     ctx.clearRect(0, 0, physW, physH);
     ctx.drawImage(bgSource, 0, 0, physW, physH);
 
-    // 2. Switch to CSS logical coordinates scaled by DPR for crisp overlay masks & annotations
+    // 2. Switch to CSS logical coordinates for dim mask & selection chrome
     ctx.setTransform(scaleX, 0, 0, scaleY, 0, 0);
     ctx.imageSmoothingEnabled = true;
 
-    // Dim outside selected area
-    ctx.fillStyle = 'rgba(12, 12, 14, 0.48)';
+    ctx.fillStyle = 'rgba(10, 10, 14, 0.50)';
     if (!selection || selection.w < 2 || selection.h < 2) {
       ctx.fillRect(0, 0, cssW, cssH);
     } else {
@@ -417,23 +689,60 @@
       ctx.fillRect(0, s.y, s.x, s.h);
       ctx.fillRect(s.x + s.w, s.y, cssW - (s.x + s.w), s.h);
 
-      // Render annotations clipped inside selection
+      // Blit pre-baked committed annotations inside selection (60-144fps even with blurs)
       ctx.save();
       ctx.beginPath();
       ctx.rect(s.x, s.y, s.w, s.h);
       ctx.clip();
-      for (const item of annotations) {
-        drawAnnotation(ctx, item, 0, 0, scaleX, scaleY);
+
+      if (bakedCanvas && annotations.length > 0) {
+        const sx = Math.max(0, Math.floor(s.x * scaleX));
+        const sy = Math.max(0, Math.floor(s.y * scaleY));
+        const sw = Math.min(physW - sx, Math.ceil(s.w * scaleX));
+        const sh = Math.min(physH - sy, Math.ceil(s.h * scaleY));
+        if (sw > 0 && sh > 0) {
+          ctx.save();
+          ctx.setTransform(1, 0, 0, 1, 0, 0);
+          ctx.imageSmoothingEnabled = false;
+          ctx.drawImage(bakedCanvas, sx, sy, sw, sh, sx, sy, sw, sh);
+          ctx.restore();
+        }
       }
+
       if (draftItem) {
-        drawAnnotation(ctx, draftItem, 0, 0, scaleX, scaleY);
+        drawAnnotation(ctx, draftItem, 0, 0, scaleX, scaleY, true);
       }
       ctx.restore();
 
-      // Crisp 1px selection border
+      // Subtle dark outer halo + crisp blue selection border
+      ctx.strokeStyle = 'rgba(0, 0, 0, 0.45)';
+      ctx.lineWidth = 2.5;
+      ctx.strokeRect(s.x + 0.5, s.y + 0.5, Math.max(0, s.w - 1), Math.max(0, s.h - 1));
+
       ctx.strokeStyle = '#4F8BFF';
       ctx.lineWidth = 1.5;
-      ctx.strokeRect(s.x + 0.5, s.y + 0.5, s.w - 1, s.h - 1);
+      ctx.strokeRect(s.x + 0.5, s.y + 0.5, Math.max(0, s.w - 1), Math.max(0, s.h - 1));
+
+      // Draw 8 crisp resize handles when in annotating phase (hidden while actively drawing)
+      if (phase === 'annotating' && !draftItem && s.w >= 24 && s.h >= 24) {
+        const handles = getHandleCoords(s);
+        ctx.save();
+        for (const key of Object.keys(handles) as Exclude<ResizeHandle, 'move'>[]) {
+          const pt = handles[key];
+          const isHot = hoverHandle === key || activeResize === key;
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.y, isHot ? HANDLE_RADIUS + 1.2 : HANDLE_RADIUS, 0, Math.PI * 2);
+          ctx.fillStyle = isHot ? '#4F8BFF' : '#FFFFFF';
+          ctx.shadowColor = 'rgba(0, 0, 0, 0.35)';
+          ctx.shadowBlur = 3;
+          ctx.fill();
+          ctx.shadowColor = 'transparent';
+          ctx.lineWidth = 1.5;
+          ctx.strokeStyle = isHot ? '#FFFFFF' : '#2563EB';
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
     }
 
     if (phase === 'selecting' && meta?.show_magnifier && cursor.visible) {
@@ -448,7 +757,6 @@
     const size = 104;
     const zoom = 6;
     const sample = Math.floor(size / zoom);
-    // Sample directly from physical desktop pixels
     const sx = Math.round(cursor.x * scaleX - sample / 2);
     const sy = Math.round(cursor.y * scaleY - sample / 2);
 
@@ -456,7 +764,6 @@
     lctx.clearRect(0, 0, size, size);
     lctx.drawImage(bgSource, sx, sy, sample, sample, 0, 0, size, size);
 
-    // Pixel crosshair
     lctx.strokeStyle = 'rgba(79, 139, 255, 0.9)';
     lctx.lineWidth = 1;
     const mid = size / 2;
@@ -473,26 +780,65 @@
     return x >= selection.x && x <= selection.x + selection.w && y >= selection.y && y <= selection.y + selection.h;
   }
 
+  function beginMoveSelection(e: PointerEvent) {
+    if (!selection) return;
+    e.preventDefault();
+    e.stopPropagation();
+    commitTextPrompt();
+    activeResize = 'move';
+    resizeOriginSel = { ...selection };
+    resizeStart = { x: e.clientX, y: e.clientY };
+    rootEl?.setPointerCapture(e.pointerId);
+  }
+
   function onPointerDown(e: PointerEvent) {
     if (e.button !== 0) return;
+
+    // If text prompt is open, clicking outside commits it cleanly and stops (no accidental stray stroke)
     if (textPrompt) {
+      e.preventDefault();
       commitTextPrompt();
       return;
     }
+
     const x = e.clientX;
     const y = e.clientY;
 
     if (phase === 'selecting') {
+      e.preventDefault();
       draggingSelection = true;
       dragStart = { x, y };
       selection = { x, y, w: 0, h: 0 };
-      redraw();
+      rootEl?.setPointerCapture(e.pointerId);
+      scheduleRedraw();
+      return;
+    }
+
+    if (!selection) return;
+
+    // 1. Check 8 resize handles first
+    const handle = hitTestSelectionHandle(x, y, selection);
+    if (handle) {
+      e.preventDefault();
+      activeResize = handle;
+      resizeOriginSel = { ...selection };
+      resizeStart = { x, y };
+      rootEl?.setPointerCapture(e.pointerId);
+      scheduleRedraw();
+      return;
+    }
+
+    // 2. Space + drag inside selection moves the selection frame
+    if (spaceHeld && pointInSelection(x, y)) {
+      beginMoveSelection(e);
       return;
     }
 
     if (!pointInSelection(x, y)) return;
 
+    // 3. Step badge tool: instant click stamp
     if (activeTool === 'step') {
+      e.preventDefault();
       annotations = [
         ...annotations,
         {
@@ -508,15 +854,25 @@
         },
       ];
       redoStack = [];
+      rebuildBakedCanvas();
       redraw();
       return;
     }
 
+    // 4. Text tool: preventDefault is CRITICAL so browser doesn't steal focus away from newly mounted textarea!
     if (activeTool === 'text') {
-      textPrompt = { x, y, value: '' };
+      e.preventDefault();
+      const minY = selection.y + selection.h > 70 ? Math.max(32, selection.y + 4) : selection.y + 4;
+      const clampedX = Math.max(selection.x + 4, Math.min(viewportW - 180, x));
+      const clampedY = Math.max(minY, Math.min(viewportH - 56, y));
+      textPrompt = { id: ++textPromptSeq, x: clampedX, y: clampedY, value: '' };
       return;
     }
 
+    // 5. All drag-based tools (pen, highlighter, arrow, rect, ellipse, line, pixelate, blur)
+    e.preventDefault();
+    rootEl?.setPointerCapture(e.pointerId);
+    const isFreehand = activeTool === 'pen' || activeTool === 'highlighter';
     draftItem = {
       id: nextId++,
       tool: activeTool,
@@ -526,36 +882,106 @@
       y1: y,
       x2: x,
       y2: y,
-      points: activeTool === 'highlighter' ? [{ x, y }] : undefined,
+      points: isFreehand ? [{ x, y }] : undefined,
     };
-    redraw();
+    scheduleRedraw();
+  }
+
+  function applyResizeDelta(cx: number, cy: number) {
+    if (!activeResize || !resizeOriginSel) return;
+    const orig = resizeOriginSel;
+    const dx = cx - resizeStart.x;
+    const dy = cy - resizeStart.y;
+
+    if (activeResize === 'move') {
+      const nx = Math.max(0, Math.min(viewportW - orig.w, orig.x + dx));
+      const ny = Math.max(0, Math.min(viewportH - orig.h, orig.y + dy));
+      selection = { x: nx, y: ny, w: orig.w, h: orig.h };
+      return;
+    }
+
+    let left = orig.x;
+    let top = orig.y;
+    let right = orig.x + orig.w;
+    let bottom = orig.y + orig.h;
+
+    if (activeResize.includes('w')) left = Math.max(0, Math.min(right - MIN_SEL_SIZE, orig.x + dx));
+    if (activeResize.includes('e')) right = Math.min(viewportW, Math.max(left + MIN_SEL_SIZE, orig.x + orig.w + dx));
+    if (activeResize.includes('n')) top = Math.max(0, Math.min(bottom - MIN_SEL_SIZE, orig.y + dy));
+    if (activeResize.includes('s')) bottom = Math.min(viewportH, Math.max(top + MIN_SEL_SIZE, orig.y + orig.h + dy));
+
+    selection = { x: left, y: top, w: right - left, h: bottom - top };
   }
 
   function onPointerMove(e: PointerEvent) {
-    cursor = { x: e.clientX, y: e.clientY, visible: true };
+    const x = e.clientX;
+    const y = e.clientY;
+    cursor = { x, y, visible: true };
+
+    if (draggingText && textPrompt) {
+      textPrompt = {
+        ...textPrompt,
+        x: Math.max(4, Math.min(viewportW - 140, x - textDragOffset.x)),
+        y: Math.max(24, Math.min(viewportH - 44, y - textDragOffset.y)),
+      };
+      return;
+    }
+
     if (draggingSelection) {
-      selection = normalizeRect(dragStart.x, dragStart.y, e.clientX, e.clientY);
-      redraw();
+      selection = normalizeRect(dragStart.x, dragStart.y, x, y);
+      scheduleRedraw();
       return;
     }
+
+    if (activeResize) {
+      applyResizeDelta(x, y);
+      scheduleRedraw();
+      return;
+    }
+
     if (draftItem) {
-      draftItem.x2 = e.clientX;
-      draftItem.y2 = e.clientY;
       if (draftItem.points) {
-        draftItem.points.push({ x: e.clientX, y: e.clientY });
+        const last = draftItem.points[draftItem.points.length - 1];
+        if (!last || Math.hypot(x - last.x, y - last.y) >= 1.5) {
+          draftItem.points.push({ x, y });
+          draftItem.x2 = x;
+          draftItem.y2 = y;
+          scheduleRedraw();
+        }
+      } else {
+        const pt = constrainPoint(draftItem.tool, draftItem.x1, draftItem.y1, x, y, e.shiftKey);
+        draftItem.x2 = pt.x;
+        draftItem.y2 = pt.y;
+        scheduleRedraw();
       }
-      redraw();
       return;
     }
-    if (phase === 'selecting') {
-      redraw();
+
+    if (phase === 'annotating' && selection && !textPrompt) {
+      const nextHover = hitTestSelectionHandle(x, y, selection);
+      if (nextHover !== hoverHandle) {
+        hoverHandle = nextHover;
+        scheduleRedraw();
+      }
+    } else if (phase === 'selecting') {
+      scheduleRedraw();
     }
   }
 
-  function onPointerUp() {
+  function onPointerUp(e: PointerEvent) {
+    if (rootEl?.hasPointerCapture(e.pointerId)) {
+      rootEl.releasePointerCapture(e.pointerId);
+    }
+
+    if (draggingText) {
+      draggingText = false;
+      textInputEl?.focus();
+      return;
+    }
+
     if (draggingSelection) {
       draggingSelection = false;
-      if (selection && selection.w >= 8 && selection.h >= 8) {
+      if (selection && selection.w >= MIN_SEL_SIZE && selection.h >= MIN_SEL_SIZE) {
         phase = 'annotating';
       } else {
         selection = null;
@@ -564,18 +990,39 @@
       return;
     }
 
+    if (activeResize) {
+      activeResize = null;
+      resizeOriginSel = null;
+      redraw();
+      return;
+    }
+
     if (draftItem) {
-      annotations = [...annotations, draftItem];
-      redoStack = [];
+      const item = draftItem;
       draftItem = null;
+      const isFreehand = item.tool === 'pen' || item.tool === 'highlighter';
+      const dist = Math.hypot(item.x2 - item.x1, item.y2 - item.y1);
+      // Allow single-click dots for pen, discard accidental micro-clicks on geometric/blur tools
+      const shouldCommit = item.tool === 'pen' || (isFreehand ? (item.points?.length ?? 0) >= 2 : dist >= 3);
+      if (shouldCommit) {
+        annotations = [...annotations, item];
+        redoStack = [];
+        rebuildBakedCanvas();
+      }
       redraw();
     }
   }
 
+  function onWheel(e: WheelEvent) {
+    if (phase !== 'annotating') return;
+    e.preventDefault();
+    stepStrokeWidth(e.deltaY < 0 ? 1 : -1);
+  }
+
   function commitTextPrompt() {
     if (!textPrompt) return;
-    const val = textPrompt.value.trim();
-    if (val) {
+    const val = textPrompt.value.trimEnd();
+    if (val.trim()) {
       annotations = [
         ...annotations,
         {
@@ -591,6 +1038,7 @@
         },
       ];
       redoStack = [];
+      rebuildBakedCanvas();
     }
     textPrompt = null;
     redraw();
@@ -602,6 +1050,7 @@
     annotations = annotations.slice(0, -1);
     redoStack = [...redoStack, popped];
     if (popped.tool === 'step' && stepCounter > 1) stepCounter -= 1;
+    rebuildBakedCanvas();
     redraw();
   }
 
@@ -611,6 +1060,25 @@
     redoStack = redoStack.slice(0, -1);
     annotations = [...annotations, item];
     if (item.tool === 'step') stepCounter += 1;
+    rebuildBakedCanvas();
+    redraw();
+  }
+
+  function clearAnnotations() {
+    if (annotations.length === 0 && !textPrompt) return;
+    textPrompt = null;
+    annotations = [];
+    redoStack = [];
+    stepCounter = 1;
+    rebuildBakedCanvas();
+    redraw();
+  }
+
+  function restartSelection() {
+    commitTextPrompt();
+    selection = null;
+    phase = 'selecting';
+    hoverHandle = null;
     redraw();
   }
 
@@ -644,32 +1112,74 @@
     await screenshotPinPng(png, sx, sy);
   }
 
-  const toolbarPos = $derived.by(() => {
-    if (!selection) return { left: 12, top: 12 };
-    const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
-    const vh = typeof window !== 'undefined' ? window.innerHeight : 720;
-    const barW = Math.max(toolbarWidth, 620);
-    const left = Math.max(8, Math.min(vw - barW - 8, selection.x));
-    const below = selection.y + selection.h + 10;
-    const top = below + 44 < vh ? below : Math.max(8, selection.y - 46);
+  const dimPillPos = $derived.by(() => {
+    if (!selection) return { left: 8, top: 8 };
+    const aboveFits = selection.y >= 34;
+    const left = Math.max(8, Math.min(viewportW - 120, aboveFits ? selection.x : selection.x + 10));
+    const top = aboveFits ? selection.y - 28 : selection.y + 10;
     return { left, top };
   });
+
+  const toolbarPos = $derived.by(() => {
+    if (!selection) return { left: 12, top: 12 };
+    const barW = Math.min(Math.max(toolbarWidth, 680), viewportW - 16);
+    const barH = Math.max(toolbarHeight, 40);
+    const idealLeft = selection.x + (selection.w - barW) / 2;
+    const left = Math.max(8, Math.min(viewportW - barW - 8, idealLeft));
+
+    const below = selection.y + selection.h + 12;
+    if (below + barH <= viewportH - 8) {
+      return { left, top: below };
+    }
+
+    const above = selection.y - barH - 12;
+    if (above >= 8) {
+      return { left, top: above };
+    }
+
+    // Full-height selection: dock neatly inside bottom-center so it never collides with top-left dim pill
+    const insideBottom = Math.max(46, Math.min(viewportH - barH - 14, selection.y + selection.h - barH - 14));
+    return { left, top: insideBottom };
+  });
+
+  const activeTextFontSize = $derived(getTextFontSize(strokeWidth));
+  const isDrawingOrResizing = $derived(draftItem !== null || activeResize !== null);
 </script>
 
 <div
+  bind:this={rootEl}
   class="overlay-root"
   role="application"
   aria-label="Редактор скриншота"
+  style={`cursor:${rootCursor}`}
   onpointerdown={onPointerDown}
   onpointermove={onPointerMove}
   onpointerup={onPointerUp}
+  onwheel={onWheel}
 >
   <canvas bind:this={canvasEl} class="stage"></canvas>
+
+  {#if phase === 'selecting' && !draggingSelection}
+    <div class="hint-pill">
+      <span>Выделите область мышью</span>
+      <span class="hint-sep"></span>
+      <kbd>Ctrl+A</kbd>
+      <span>весь экран</span>
+      <span class="hint-sep"></span>
+      <kbd>Esc</kbd>
+      <span>закрыть</span>
+    </div>
+  {/if}
 
   {#if selection && selection.w > 4 && selection.h > 4}
     <div
       class="dim-pill mono tabular"
-      style={`left:${Math.max(8, selection.x)}px;top:${Math.max(8, selection.y - 26)}px`}
+      class:draggable={phase === 'annotating'}
+      class:faded={draftItem !== null}
+      role="presentation"
+      style={`left:${dimPillPos.left}px;top:${dimPillPos.top}px`}
+      title={phase === 'annotating' ? 'Потяните, чтобы переместить область выделения' : undefined}
+      onpointerdown={phase === 'annotating' ? beginMoveSelection : undefined}
     >
       {Math.round(selection.w * scaleX)} × {Math.round(selection.h * scaleY)}
     </div>
@@ -678,7 +1188,7 @@
   {#if phase === 'selecting' && meta?.show_magnifier && cursor.visible}
     <div
       class="loupe"
-      style={`left:${Math.min(window.innerWidth - 124, cursor.x + 18)}px;top:${Math.min(window.innerHeight - 134, cursor.y + 18)}px`}
+      style={`left:${Math.min(viewportW - 124, cursor.x + 18)}px;top:${Math.min(viewportH - 134, cursor.y + 18)}px`}
     >
       <canvas bind:this={loupeEl} width={104} height={104}></canvas>
       <div class="loupe-coords mono tabular">
@@ -688,38 +1198,93 @@
   {/if}
 
   {#if textPrompt}
-    <input
-      bind:this={textInputEl}
-      type="text"
-      class="inline-text-input"
-      style={`left:${textPrompt.x}px;top:${textPrompt.y}px;color:${activeColor}`}
-      bind:value={textPrompt.value}
-      placeholder="Текст…"
+    {@const isDark = activeColor.toUpperCase() === '#18181B'}
+    <div
+      class="inline-text-box"
+      role="dialog"
+      tabindex="-1"
+      aria-label="Ввод текста аннотации"
+      style={`left:${textPrompt.x - 7}px;top:${Math.max(4, textPrompt.y - 29)}px`}
       onpointerdown={(e) => e.stopPropagation()}
-      onkeydown={(e) => {
-        if (e.key === 'Enter') {
+    >
+      <div
+        class="text-box-bar"
+        role="presentation"
+        onpointerdown={(e) => {
           e.preventDefault();
           e.stopPropagation();
-          commitTextPrompt();
-        } else if (e.key === 'Escape') {
-          e.preventDefault();
+          if (!textPrompt) return;
+          draggingText = true;
+          textDragOffset = { x: e.clientX - textPrompt.x, y: e.clientY - textPrompt.y };
+          rootEl?.setPointerCapture(e.pointerId);
+        }}
+      >
+        <span class="text-drag-handle" title="Переместить текст">
+          <GripHorizontal size={13} strokeWidth={1.6} />
+        </span>
+        <span class="text-bar-hint">Enter — готово · Shift+Enter — перенос</span>
+        <button
+          type="button"
+          class="text-mini-btn confirm"
+          title="Применить текст (Enter)"
+          onpointerdown={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          }}
+          onclick={commitTextPrompt}
+        >
+          <Check size={12} strokeWidth={2} />
+        </button>
+        <button
+          type="button"
+          class="text-mini-btn cancel"
+          title="Отмена (Esc)"
+          onpointerdown={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          }}
+          onclick={() => (textPrompt = null)}
+        >
+          <X size={12} strokeWidth={2} />
+        </button>
+      </div>
+      <textarea
+        bind:this={textInputEl}
+        rows={1}
+        class="inline-text-input"
+        class:light-backing={isDark}
+        style={`color:${activeColor};font-size:${activeTextFontSize}px;line-height:${Math.round(activeTextFontSize * 1.28)}px`}
+        bind:value={textPrompt.value}
+        placeholder="Введите текст…"
+        oninput={(e) => resizeTextArea(e.currentTarget)}
+        onkeydown={(e) => {
           e.stopPropagation();
-          textPrompt = null;
-        }
-      }}
-      onblur={commitTextPrompt}
-    />
+          if (e.key === 'Enter' && (!e.shiftKey || e.ctrlKey || e.metaKey)) {
+            e.preventDefault();
+            commitTextPrompt();
+          } else if (e.key === 'Escape') {
+            e.preventDefault();
+            textPrompt = null;
+          }
+        }}
+      ></textarea>
+    </div>
   {/if}
 
   {#if phase === 'annotating' && selection}
     <div
       class="toolbar"
+      class:faded={isDrawingOrResizing}
       role="toolbar"
       aria-label="Инструменты аннотаций"
       tabindex="-1"
       bind:clientWidth={toolbarWidth}
+      bind:clientHeight={toolbarHeight}
       style={`left:${toolbarPos.left}px;top:${toolbarPos.top}px`}
-      onpointerdown={(e) => e.stopPropagation()}
+      onpointerdown={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+      }}
     >
       <div class="tool-group">
         {#each TOOLS as t (t.id)}
@@ -729,13 +1294,10 @@
             class="tool-btn"
             class:active={activeTool === t.id}
             aria-pressed={activeTool === t.id}
-            title={t.label}
-            onclick={() => {
-              commitTextPrompt();
-              activeTool = t.id;
-            }}
+            title={`${t.label} (${t.shortcut})`}
+            onclick={() => selectTool(t.id)}
           >
-            <Icon size={14} strokeWidth={1.5} />
+            <Icon size={15} strokeWidth={1.6} />
           </button>
         {/each}
       </div>
@@ -747,26 +1309,39 @@
           <button
             type="button"
             class="color-dot"
-            class:selected={activeColor === c}
+            class:light-swatch={c === '#FFFFFF'}
+            class:selected={activeColor.toUpperCase() === c.toUpperCase()}
             style={`background:${c}`}
             aria-label={`Цвет ${c}`}
-            onclick={() => (activeColor = c)}
+            title={`Цвет ${c}`}
+            onclick={() => {
+              activeColor = c;
+              textInputEl?.focus();
+            }}
           ></button>
         {/each}
       </div>
 
       <span class="divider"></span>
 
-      <div class="tool-group">
-        {#each [2, 3, 5] as w}
+      <div class="tool-group widths" title="Толщина / размер текста (колёсико мыши или [ ])">
+        {#each STROKE_WIDTHS as w}
           <button
             type="button"
             class="tool-btn width-btn"
             class:active={strokeWidth === w}
-            title={`Толщина ${w}px`}
-            onclick={() => (strokeWidth = w)}
+            title={`Размер ${w}px (колёсико мыши или [ ])`}
+            onclick={() => {
+              strokeWidth = w;
+              if (textPrompt && textInputEl) {
+                requestAnimationFrame(() => {
+                  resizeTextArea(textInputEl);
+                  textInputEl?.focus();
+                });
+              }
+            }}
           >
-            <span class="width-dot" style={`width:${w + 3}px;height:${w + 3}px`}></span>
+            <span class="width-dot" style={`width:${Math.min(13, w + 3)}px;height:${Math.min(13, w + 3)}px`}></span>
           </button>
         {/each}
       </div>
@@ -775,10 +1350,16 @@
 
       <div class="tool-group">
         <button type="button" class="tool-btn" title="Отменить (Ctrl+Z)" disabled={annotations.length === 0} onclick={undo}>
-          <Undo2 size={15} strokeWidth={1.5} />
+          <Undo2 size={15} strokeWidth={1.6} />
         </button>
         <button type="button" class="tool-btn" title="Повторить (Ctrl+Shift+Z)" disabled={redoStack.length === 0} onclick={redo}>
-          <Redo2 size={15} strokeWidth={1.5} />
+          <Redo2 size={15} strokeWidth={1.6} />
+        </button>
+        <button type="button" class="tool-btn" title="Очистить все аннотации" disabled={annotations.length === 0 && !textPrompt} onclick={clearAnnotations}>
+          <Trash2 size={14} strokeWidth={1.6} />
+        </button>
+        <button type="button" class="tool-btn" title="Выделить область заново" onclick={restartSelection}>
+          <Crop size={14} strokeWidth={1.6} />
         </button>
       </div>
 
@@ -786,17 +1367,17 @@
 
       <div class="tool-group actions">
         <button type="button" class="tool-btn" title="Закрепить поверх окон" onclick={handlePin}>
-          <Pin size={15} strokeWidth={1.5} />
+          <Pin size={15} strokeWidth={1.6} />
         </button>
-        <button type="button" class="tool-btn" title="Сохранить PNG (Ctrl+S)" onclick={handleSave}>
-          <Save size={15} strokeWidth={1.5} />
+        <button type="button" class="tool-btn" title={`Сохранить ${(meta?.image_format ?? 'png').toUpperCase()} (Ctrl+S)`} onclick={handleSave}>
+          <Save size={15} strokeWidth={1.6} />
         </button>
-        <button type="button" class="tool-btn primary" title="Копировать (Enter / Ctrl+C)" onclick={handleCopy}>
-          <Copy size={14} strokeWidth={1.5} />
+        <button type="button" class="tool-btn primary" title="Копировать в буфер (Enter / Ctrl+C)" onclick={handleCopy}>
+          <Copy size={14} strokeWidth={1.6} />
           <span>Копировать</span>
         </button>
-        <button type="button" class="tool-btn" title="Закрыть (Esc)" onclick={() => screenshotClose()}>
-          <X size={15} strokeWidth={1.5} />
+        <button type="button" class="tool-btn close-btn" title="Закрыть (Esc)" onclick={() => screenshotClose()}>
+          <X size={15} strokeWidth={1.7} />
         </button>
       </div>
     </div>
@@ -807,8 +1388,8 @@
   .overlay-root {
     position: fixed;
     inset: 0;
-    cursor: crosshair;
     user-select: none;
+    overflow: hidden;
   }
 
   .stage {
@@ -819,25 +1400,77 @@
     image-rendering: crisp-edges;
   }
 
+  .hint-pill {
+    position: fixed;
+    top: 18px;
+    left: 50%;
+    transform: translateX(-50%);
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 14px;
+    border-radius: 999px;
+    background: rgba(20, 20, 25, 0.88);
+    backdrop-filter: blur(12px);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.36);
+    color: #e4e4e7;
+    font-size: 12px;
+    font-weight: 500;
+    pointer-events: none;
+    white-space: nowrap;
+  }
+
+  .hint-pill kbd {
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: rgba(255, 255, 255, 0.1);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    font-family: var(--font-mono, monospace);
+    font-size: 11px;
+    color: #ffffff;
+  }
+
+  .hint-sep {
+    width: 3px;
+    height: 3px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.32);
+  }
+
   .dim-pill {
     position: fixed;
-    padding: 2px 7px;
-    border-radius: 4px;
-    background: rgba(24, 24, 27, 0.92);
+    padding: 3px 8px;
+    border-radius: 6px;
+    background: rgba(20, 20, 25, 0.9);
+    backdrop-filter: blur(8px);
     border: 1px solid rgba(255, 255, 255, 0.14);
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.28);
     color: #f4f4f5;
     font-size: 11px;
+    font-weight: 500;
     pointer-events: none;
+    transition: opacity 120ms ease;
+  }
+
+  .dim-pill.draggable {
+    pointer-events: auto;
+    cursor: move;
+  }
+
+  .dim-pill.draggable:hover {
+    border-color: rgba(79, 139, 255, 0.65);
+    background: rgba(28, 28, 35, 0.96);
   }
 
   .loupe {
     position: fixed;
-    border-radius: 6px;
+    border-radius: 8px;
     overflow: hidden;
     border: 1px solid rgba(255, 255, 255, 0.24);
     background: #18181b;
     pointer-events: none;
-    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.42);
   }
 
   .loupe canvas {
@@ -845,72 +1478,181 @@
   }
 
   .loupe-coords {
-    padding: 2px 6px;
+    padding: 3px 6px;
     font-size: 10px;
     color: #a1a1aa;
     text-align: center;
     border-top: 1px solid rgba(255, 255, 255, 0.1);
   }
 
-  .inline-text-input {
+  .inline-text-box {
     position: fixed;
-    min-width: 140px;
-    padding: 4px 8px;
-    background: rgba(24, 24, 27, 0.88);
-    border: 1px solid #4f8bff;
+    z-index: 30;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    cursor: default;
+  }
+
+  .text-box-bar {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 22px;
+    padding: 0 5px 0 6px;
+    margin-bottom: 2px;
+    border-radius: 6px;
+    background: rgba(20, 20, 25, 0.92);
+    backdrop-filter: blur(10px);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+    color: #a1a1aa;
+    cursor: grab;
+  }
+
+  .text-box-bar:active {
+    cursor: grabbing;
+  }
+
+  .text-drag-handle {
+    display: inline-flex;
+    align-items: center;
+    color: #d4d4d8;
+  }
+
+  .text-bar-hint {
+    font-size: 10px;
+    color: #a1a1aa;
+    white-space: nowrap;
+    padding-right: 2px;
+  }
+
+  .text-mini-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    padding: 0;
+    border: none;
     border-radius: 4px;
+    background: transparent;
+    color: #d4d4d8;
+    cursor: pointer;
+    transition: background-color 100ms ease, color 100ms ease;
+  }
+
+  .text-mini-btn.confirm:hover {
+    background: rgba(34, 197, 94, 0.25);
+    color: #4ade80;
+  }
+
+  .text-mini-btn.cancel:hover {
+    background: rgba(239, 68, 68, 0.25);
+    color: #f87171;
+  }
+
+  .inline-text-input {
+    display: block;
+    min-width: 150px;
+    min-height: 28px;
+    padding: 4px 6px;
+    margin: 0;
+    background: rgba(16, 16, 20, 0.62);
+    backdrop-filter: blur(4px);
+    border: 1.5px solid #4f8bff;
+    border-radius: 6px;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.32), 0 0 0 2px rgba(79, 139, 255, 0.2);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI Variable", "Segoe UI", sans-serif;
     font-weight: 600;
-    font-size: 14px;
+    resize: none;
+    overflow: hidden;
+    outline: none;
+    white-space: pre;
+    user-select: text;
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.65);
+  }
+
+  .inline-text-input::placeholder {
+    color: rgba(255, 255, 255, 0.45);
+    font-weight: 500;
+  }
+
+  .inline-text-input.light-backing {
+    background: rgba(255, 255, 255, 0.78);
+    text-shadow: 0 1px 1px rgba(255, 255, 255, 0.6);
+  }
+
+  .inline-text-input.light-backing::placeholder {
+    color: rgba(24, 24, 27, 0.45);
   }
 
   .toolbar {
     position: fixed;
+    z-index: 20;
     display: inline-flex;
     align-items: center;
-    gap: 4px;
-    padding: 4px 6px;
-    border-radius: 8px;
-    background: #1c1c1f;
-    border: 1px solid rgba(255, 255, 255, 0.12);
-    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.36);
+    flex-wrap: wrap;
+    gap: 5px;
+    padding: 5px 7px;
+    border-radius: 10px;
+    background: rgba(22, 22, 27, 0.94);
+    backdrop-filter: blur(14px);
+    border: 1px solid rgba(255, 255, 255, 0.13);
+    box-shadow:
+      0 10px 30px rgba(0, 0, 0, 0.45),
+      inset 0 1px 0 rgba(255, 255, 255, 0.06);
     cursor: default;
     max-width: calc(100vw - 16px);
+    transition: opacity 120ms ease;
+  }
+
+  .faded {
+    opacity: 0.22;
+    pointer-events: none;
   }
 
   .tool-group {
     display: inline-flex;
     align-items: center;
-    gap: 1px;
+    gap: 2px;
   }
 
   .colors {
-    gap: 4px;
-    padding: 0 2px;
+    gap: 5px;
+    padding: 0 3px;
+  }
+
+  .widths {
+    gap: 1px;
   }
 
   .divider {
     width: 1px;
-    height: 16px;
+    height: 18px;
     background: rgba(255, 255, 255, 0.12);
-    margin: 0 1px;
+    margin: 0 2px;
   }
 
   .tool-btn {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 4px;
-    height: 26px;
-    min-width: 26px;
+    gap: 5px;
+    height: 28px;
+    min-width: 28px;
     padding: 0 5px;
-    border: none;
-    border-radius: 5px;
+    border: 1px solid transparent;
+    border-radius: 6px;
     background: transparent;
     color: #d4d4d8;
-    font-size: 11.5px;
+    font-size: 12px;
     font-weight: 500;
     cursor: pointer;
-    transition: background-color 120ms cubic-bezier(0.2, 0, 0, 1), color 120ms;
+    transition:
+      background-color 110ms cubic-bezier(0.2, 0, 0, 1),
+      color 110ms ease,
+      border-color 110ms ease;
   }
 
   .tool-btn:hover:not(:disabled) {
@@ -919,37 +1661,60 @@
   }
 
   .tool-btn.active {
-    background: rgba(79, 139, 255, 0.22);
-    color: #4f8bff;
+    background: rgba(59, 130, 246, 0.22);
+    border-color: rgba(96, 165, 250, 0.35);
+    color: #60a5fa;
+  }
+
+  .tool-btn.width-btn {
+    min-width: 24px;
+    padding: 0 3px;
   }
 
   .tool-btn.primary {
     background: #2563eb;
+    border-color: rgba(255, 255, 255, 0.12);
     color: #ffffff;
-    padding: 0 8px;
+    padding: 0 10px;
+    font-weight: 600;
   }
 
   .tool-btn.primary:hover {
     background: #1d4ed8;
   }
 
+  .tool-btn.close-btn:hover {
+    background: rgba(239, 68, 68, 0.2);
+    color: #f87171;
+  }
+
   .tool-btn:disabled {
-    opacity: 0.35;
+    opacity: 0.32;
     cursor: not-allowed;
   }
 
   .color-dot {
-    width: 14px;
-    height: 14px;
+    width: 15px;
+    height: 15px;
     border-radius: 999px;
-    border: 1px solid rgba(255, 255, 255, 0.25);
+    border: 1.5px solid rgba(255, 255, 255, 0.22);
     padding: 0;
     cursor: pointer;
+    transition: transform 110ms ease, outline-color 110ms ease;
+  }
+
+  .color-dot.light-swatch {
+    border-color: rgba(24, 24, 27, 0.45);
+  }
+
+  .color-dot:hover {
+    transform: scale(1.16);
   }
 
   .color-dot.selected {
-    outline: 2px solid #4f8bff;
+    outline: 2px solid #60a5fa;
     outline-offset: 2px;
+    transform: scale(1.06);
   }
 
   .width-dot {
