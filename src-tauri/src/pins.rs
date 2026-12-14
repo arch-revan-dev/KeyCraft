@@ -306,7 +306,7 @@ pub fn make_pin_callback(app: AppHandle) -> PinEventCallback {
             let state = app.state::<AppState>();
             if let Ok(mut pins) = state.pins.lock() {
                 pins.update_geometry(id, screen_x, screen_y, scale);
-            }
+            };
         }
     })
 }

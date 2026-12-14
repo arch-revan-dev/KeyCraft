@@ -182,11 +182,12 @@ pub fn open_screenshot_overlay_async(app: AppHandle, mode: String) {
     }
 
     logger::log_line("INFO", &format!("screenshot requested (mode={mode})"));
+    let app_worker = app.clone();
     let spawn_res = std::thread::Builder::new()
         .name("keycraft-capture-worker".to_string())
         .spawn(move || {
             let started = std::time::Instant::now();
-            let state = app.state::<AppState>();
+            let state = app_worker.state::<AppState>();
 
             let frame = match state.platform.capture_virtual_screen() {
                 Ok(f) => f,
@@ -230,8 +231,8 @@ pub fn open_screenshot_overlay_async(app: AppHandle, mode: String) {
                 *pending = Some(pending_cap);
             };
 
-            let app_ui = app.clone();
-            let _ = app.run_on_main_thread(move || {
+            let app_ui = app_worker.clone();
+            let _ = app_worker.run_on_main_thread(move || {
                 if let Some(win) = app_ui.get_webview_window(OVERLAY_LABEL) {
                     let _ = win.set_position(PhysicalPosition::new(origin_x, origin_y));
                     let _ = win.show();
