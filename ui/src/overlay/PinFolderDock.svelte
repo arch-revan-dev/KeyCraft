@@ -1,224 +1,197 @@
 <script lang="ts">
-  import {
-    Pin,
-    Pencil,
-    Copy,
-    Trash2,
-    X,
-    Eye,
-    EyeOff,
-    FolderInput,
-    ArrowUpRight,
-    Check,
-  } from 'lucide-svelte';
+  import { Pin, Copy, Trash2, EyeOff, Check, Folder, FolderOpen } from 'lucide-svelte';
   import { getPinThumbnailUrl } from '../lib/ipc';
   import type { PinSummary } from '../lib/types';
 
   interface Props {
     pins: PinSummary[];
     open: boolean;
+    dropArmed: boolean;
+    dropHint?: string;
     folderMotion: 'idle' | 'catching' | 'bouncing' | 'pulling';
-    faded?: boolean;
+    hidden?: boolean;
     editingPinId?: number | null;
-    ontoggle: () => void;
-    onpullout: (pin: PinSummary, sourceRect: DOMRect | null) => void;
-    ontuckin: (pin: PinSummary, sourceRect: DOMRect | null) => void;
-    onedit: (pin: PinSummary) => void;
+    onhoverchange: (hovered: boolean) => void;
+    onstartdragpin: (pin: PinSummary, e: PointerEvent) => void;
+    ontuckpin: (pin: PinSummary) => void;
     oncopy: (pin: PinSummary) => void;
     ondelete: (pin: PinSummary) => void;
-    onshowall: () => void;
     ontuckall: () => void;
   }
 
   let {
     pins,
     open,
+    dropArmed,
+    dropHint = 'Отпустите — в папочку',
     folderMotion,
-    faded = false,
+    hidden = false,
     editingPinId = null,
-    ontoggle,
-    onpullout,
-    ontuckin,
-    onedit,
+    onhoverchange,
+    onstartdragpin,
+    ontuckpin,
     oncopy,
     ondelete,
-    onshowall,
     ontuckall,
   }: Props = $props();
 
   let copiedId = $state<number | null>(null);
   let copyTimer: ReturnType<typeof setTimeout> | null = null;
+  let leaveTimer: ReturnType<typeof setTimeout> | null = null;
 
   const activeOnScreenCount = $derived(pins.filter((p) => p.pinned_on_screen).length);
   const peekPins = $derived(pins.slice(0, 3));
-  const flapOpen = $derived(open || folderMotion === 'catching' || folderMotion === 'pulling');
 
-  function handleCopyClick(pin: PinSummary) {
+  function handleEnter() {
+    if (leaveTimer !== null) {
+      clearTimeout(leaveTimer);
+      leaveTimer = null;
+    }
+    onhoverchange(true);
+  }
+
+  function handleLeave() {
+    if (leaveTimer !== null) clearTimeout(leaveTimer);
+    leaveTimer = setTimeout(() => {
+      leaveTimer = null;
+      onhoverchange(false);
+    }, 260);
+  }
+
+  function handleCopyClick(pin: PinSummary, e: MouseEvent) {
+    e.stopPropagation();
     oncopy(pin);
     copiedId = pin.id;
     if (copyTimer !== null) clearTimeout(copyTimer);
     copyTimer = setTimeout(() => {
       copiedId = null;
-    }, 1200);
+    }, 1100);
   }
 </script>
 
 <div
-  class="pin-dock"
-  class:faded={faded && !open}
+  class="edge-dock"
+  class:hidden={hidden && !open && !dropArmed}
+  class:open
+  class:armed={dropArmed}
+  class:bouncing={folderMotion === 'bouncing'}
   role="region"
   aria-label="Папочка закреплённых скриншотов"
-  onpointerdown={(e) => {
-    e.stopPropagation();
-  }}
+  onpointerenter={handleEnter}
+  onpointerleave={handleLeave}
+  onpointerdown={(e) => e.stopPropagation()}
   onwheel={(e) => e.stopPropagation()}
 >
-  {#if open}
-    <div class="pin-drawer" role="dialog" tabindex="-1" aria-label="Закреплённые скриншоты">
-      <div class="drawer-header">
-        <div class="drawer-title-group">
-          <Pin size={14} strokeWidth={1.7} />
-          <span class="drawer-title">Папочка закрепов</span>
-          <span class="drawer-count mono tabular">
-            {#if activeOnScreenCount > 0}
-              {activeOnScreenCount} на экране · {pins.length}
-            {:else}
-              {pins.length}
-            {/if}
-          </span>
+  {#if dropArmed}
+    <div class="drop-zone-pill" role="status">
+      <div class="drop-zone-icon">
+        <FolderOpen size={24} strokeWidth={1.7} />
+      </div>
+      <span class="drop-zone-label">{dropHint}</span>
+    </div>
+  {:else if open}
+    <div class="pin-shelf" role="dialog" tabindex="-1" aria-label="Папочка закрепов">
+      <div class="shelf-header">
+        <div class="shelf-title-wrap">
+          <FolderOpen size={14} strokeWidth={1.7} />
+          <span class="shelf-title">Закрепы</span>
+          <span class="shelf-count mono tabular">{pins.length}</span>
         </div>
-        <div class="drawer-header-actions">
-          {#if pins.length > 0}
-            <button
-              type="button"
-              class="hdr-btn"
-              title="Вытащить все закрепы на экран"
-              onclick={onshowall}
-            >
-              <Eye size={13} strokeWidth={1.6} />
-            </button>
-            <button
-              type="button"
-              class="hdr-btn"
-              title="Свернуть все закрепы в папочку"
-              onclick={ontuckall}
-            >
-              <EyeOff size={13} strokeWidth={1.6} />
-            </button>
-          {/if}
-          <button type="button" class="hdr-btn" title="Свернуть папочку" onclick={ontoggle}>
-            <X size={14} strokeWidth={1.7} />
+        {#if activeOnScreenCount > 0}
+          <button
+            type="button"
+            class="shelf-hdr-btn"
+            title="Свернуть все закрепы в папочку"
+            onclick={ontuckall}
+          >
+            <EyeOff size={13} strokeWidth={1.6} />
           </button>
-        </div>
+        {/if}
       </div>
 
       {#if pins.length === 0}
-        <div class="drawer-empty">
-          <div class="empty-title">Папочка пока пуста</div>
-          <div class="empty-sub">
-            Выделите область и нажмите «Закрепить» или «В папочку» — скриншоты сохранятся здесь, их можно вытаскивать на экран, масштабировать и редактировать отдельно.
+        <div class="shelf-empty">
+          <div class="empty-icon">
+            <Pin size={18} strokeWidth={1.5} />
+          </div>
+          <div class="empty-text">
+            Перетащите выделение сюда или нажмите «Закрепить»
           </div>
         </div>
       {:else}
-        <div class="drawer-list">
+        <div class="shelf-tip">Перетащите на экран · Клик — править</div>
+        <div class="shelf-list">
           {#each pins as pin, idx (pin.id)}
             <div
-              class="pin-card"
-              class:on-screen={pin.pinned_on_screen}
+              class="pin-tile"
+              class:live={pin.pinned_on_screen}
               class:editing={editingPinId === pin.id}
-              style={`--stagger:${Math.min(idx, 6) * 28}ms`}
+              style={`--stagger:${Math.min(idx, 6) * 24}ms`}
+              role="button"
+              tabindex="0"
+              aria-label={`Закреп ${pin.id}: перетащите на экран или нажмите для редактирования`}
+              onpointerdown={(e) => {
+                if (e.button !== 0) return;
+                onstartdragpin(pin, e);
+              }}
+              onkeydown={(e) => {
+                if (e.key === 'Enter') {
+                  onstartdragpin(pin, new PointerEvent('pointerdown', { button: 0 }));
+                }
+              }}
             >
-              <button
-                type="button"
-                class="thumb-wrap"
-                title="Открыть в редакторе закрепа"
-                onclick={() => onedit(pin)}
-              >
-                <img
-                  src={getPinThumbnailUrl(pin)}
-                  alt={`Закреп #${pin.id}`}
-                  class="thumb-img"
-                  draggable="false"
-                />
-                <span class="thumb-edit-badge">
-                  <Pencil size={11} strokeWidth={1.8} />
-                </span>
-              </button>
+              <img
+                src={getPinThumbnailUrl(pin)}
+                alt={`Закреп #${pin.id}`}
+                class="tile-img"
+                draggable="false"
+              />
 
-              <div class="card-body">
-                <div class="card-meta">
-                  <span class="card-id">Закреп #{pin.id}</span>
-                  <span class="card-dim mono tabular">{pin.width} × {pin.height}</span>
-                </div>
-                <div class="card-status-row">
-                  <span class="status-pill" class:live={pin.pinned_on_screen}>
-                    <span class="status-dot"></span>
-                    {pin.pinned_on_screen ? 'На экране' : 'В папочке'}
-                  </span>
-                  {#if pin.scale !== 1}
-                    <span class="scale-pill mono tabular">{Math.round(pin.scale * 100)}%</span>
-                  {/if}
-                </div>
-
-                <div class="card-actions">
-                  {#if pin.pinned_on_screen}
-                    <button
-                      type="button"
-                      class="card-btn tuck"
-                      title="Убрать с экрана в папочку"
-                      onclick={(e) => {
-                        const card = (e.currentTarget as HTMLElement).closest('.pin-card');
-                        ontuckin(pin, card ? card.getBoundingClientRect() : null);
-                      }}
-                    >
-                      <FolderInput size={12} strokeWidth={1.7} />
-                      <span>В папку</span>
-                    </button>
-                  {:else}
-                    <button
-                      type="button"
-                      class="card-btn pull"
-                      title="Вытащить поверх всех окон"
-                      onclick={(e) => {
-                        const card = (e.currentTarget as HTMLElement).closest('.pin-card');
-                        onpullout(pin, card ? card.getBoundingClientRect() : null);
-                      }}
-                    >
-                      <ArrowUpRight size={12} strokeWidth={1.8} />
-                      <span>Вытащить</span>
-                    </button>
-                  {/if}
-
+              <div class="tile-top-bar">
+                {#if pin.pinned_on_screen}
                   <button
                     type="button"
-                    class="card-icon-btn"
-                    title="Редактировать закреп отдельно"
-                    onclick={() => onedit(pin)}
+                    class="live-pill"
+                    title="На экране — нажмите, чтобы убрать в папочку"
+                    onpointerdown={(e) => e.stopPropagation()}
+                    onclick={(e) => {
+                      e.stopPropagation();
+                      ontuckpin(pin);
+                    }}
                   >
-                    <Pencil size={12} strokeWidth={1.7} />
+                    <span class="live-dot"></span>
+                    <span>На экране</span>
                   </button>
+                {:else}
+                  <span class="tile-dim mono tabular">{pin.width}×{pin.height}</span>
+                {/if}
 
+                <div class="tile-micro-actions">
                   <button
                     type="button"
-                    class="card-icon-btn"
+                    class="micro-btn"
                     class:copied={copiedId === pin.id}
-                    title="Копировать в буфер"
-                    onclick={() => handleCopyClick(pin)}
+                    title="Копировать"
+                    onpointerdown={(e) => e.stopPropagation()}
+                    onclick={(e) => handleCopyClick(pin, e)}
                   >
                     {#if copiedId === pin.id}
-                      <Check size={12} strokeWidth={2} />
+                      <Check size={11} strokeWidth={2.2} />
                     {:else}
-                      <Copy size={12} strokeWidth={1.7} />
+                      <Copy size={11} strokeWidth={1.8} />
                     {/if}
                   </button>
-
                   <button
                     type="button"
-                    class="card-icon-btn danger"
-                    title="Удалить закреп навсегда"
-                    onclick={() => ondelete(pin)}
+                    class="micro-btn danger"
+                    title="Удалить навсегда"
+                    onpointerdown={(e) => e.stopPropagation()}
+                    onclick={(e) => {
+                      e.stopPropagation();
+                      ondelete(pin);
+                    }}
                   >
-                    <Trash2 size={12} strokeWidth={1.7} />
+                    <Trash2 size={11} strokeWidth={1.8} />
                   </button>
                 </div>
               </div>
@@ -227,643 +200,424 @@
         </div>
       {/if}
     </div>
+  {:else}
+    <!-- Ultra-slim unobtrusive 16px edge handle flush against left screen edge -->
+    <div
+      class="edge-handle"
+      class:has-pins={pins.length > 0}
+      class:live={activeOnScreenCount > 0}
+      title={pins.length > 0 ? `Закрепы (${pins.length}) — наведите, чтобы открыть` : 'Папочка закрепов — наведите или перетащите сюда'}
+    >
+      <span class="handle-bar"></span>
+      <span class="handle-icon">
+        <Folder size={11} strokeWidth={1.8} />
+      </span>
+      {#if peekPins.length > 0}
+        <span class="handle-count mono tabular">{pins.length}</span>
+      {/if}
+    </div>
   {/if}
-
-  <button
-    type="button"
-    class="folder-trigger"
-    class:open={flapOpen}
-    class:bouncing={folderMotion === 'bouncing'}
-    class:catching={folderMotion === 'catching'}
-    class:pulling={folderMotion === 'pulling'}
-    title={open ? 'Свернуть папочку закрепов' : `Папочка закрепов (${pins.length}) — нажмите, чтобы открыть`}
-    onclick={ontoggle}
-  >
-    <div class="folder-visual">
-      <div class="folder-tab"></div>
-      <div class="folder-back"></div>
-
-      <div class="folder-sheets">
-        {#if peekPins.length === 0}
-          <div class="empty-sheet"></div>
-        {:else}
-          {#each peekPins as p, i (p.id)}
-            <div class="peek-card" style={`--peek-idx:${i}`}>
-              <img src={getPinThumbnailUrl(p)} alt="" draggable="false" />
-            </div>
-          {/each}
-        {/if}
-      </div>
-
-      <div class="folder-flap">
-        <span class="flap-sheen"></span>
-        <span class="flap-pin-mark">
-          <Pin size={12} strokeWidth={1.8} />
-        </span>
-      </div>
-    </div>
-
-    <div class="folder-meta">
-      <span class="folder-label">Закрепы</span>
-      <span class="folder-sub">
-        {#if pins.length === 0}
-          Пусто
-        {:else if activeOnScreenCount > 0}
-          {activeOnScreenCount} на экране
-        {:else}
-          В папке: {pins.length}
-        {/if}
-      </span>
-    </div>
-
-    {#if pins.length > 0}
-      <span class="folder-badge mono tabular" class:live={activeOnScreenCount > 0}>
-        {pins.length}
-      </span>
-    {/if}
-  </button>
 </div>
 
 <style>
-  .pin-dock {
+  .edge-dock {
     position: fixed;
-    left: 16px;
-    bottom: 16px;
-    z-index: 26;
+    left: 0;
+    top: 50%;
+    transform: translateY(-50%);
+    z-index: 28;
     display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 10px;
-    transition: opacity 120ms ease;
+    align-items: center;
+    transition: opacity 140ms ease;
   }
 
-  .pin-dock.faded {
-    opacity: 0.22;
+  .edge-dock.hidden {
+    opacity: 0;
     pointer-events: none;
   }
 
-  /* Animated 3D-Flap Studio Folder Trigger */
-  .folder-trigger {
-    position: relative;
-    display: inline-flex;
-    align-items: center;
-    gap: 10px;
-    padding: 8px 14px 8px 10px;
-    border-radius: 14px;
-    background: rgba(20, 21, 27, 0.92);
-    backdrop-filter: blur(14px);
-    border: 1px solid rgba(255, 255, 255, 0.14);
-    box-shadow:
-      0 10px 28px rgba(0, 0, 0, 0.45),
-      inset 0 1px 0 rgba(255, 255, 255, 0.08);
-    cursor: pointer;
-    color: #f4f4f5;
-    transition:
-      transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
-      border-color 150ms ease,
-      background-color 150ms ease,
-      box-shadow 180ms ease;
+  .edge-dock.bouncing .edge-handle,
+  .edge-dock.bouncing .pin-shelf {
+    animation: dockBounce 380ms cubic-bezier(0.22, 1, 0.36, 1);
   }
 
-  .folder-trigger:hover {
-    border-color: rgba(96, 165, 250, 0.45);
-    background: rgba(24, 26, 34, 0.96);
-    transform: translateY(-2px);
-    box-shadow:
-      0 14px 32px rgba(0, 0, 0, 0.5),
-      0 0 0 1px rgba(79, 139, 255, 0.16);
-  }
-
-  .folder-trigger.catching {
-    border-color: rgba(96, 165, 250, 0.75);
-    box-shadow:
-      0 12px 32px rgba(37, 99, 235, 0.35),
-      0 0 0 2px rgba(96, 165, 250, 0.35);
-    transform: scale(1.06) translateY(-2px);
-  }
-
-  .folder-trigger.bouncing {
-    animation: folderCatchBounce 420ms cubic-bezier(0.22, 1, 0.36, 1);
-  }
-
-  @keyframes folderCatchBounce {
+  @keyframes dockBounce {
     0% {
-      transform: scale(1.06) translateY(-2px);
+      transform: scale(1.06);
     }
-    38% {
-      transform: scale(0.94) translateY(2px);
+    40% {
+      transform: scale(0.95);
     }
-    72% {
-      transform: scale(1.04) translateY(-1px);
+    75% {
+      transform: scale(1.03);
     }
     100% {
-      transform: scale(1) translateY(0);
+      transform: scale(1);
     }
   }
 
-  .folder-visual {
-    position: relative;
-    width: 46px;
-    height: 36px;
-    perspective: 260px;
-    flex-shrink: 0;
+  /* Collapsed 18px ultra-slim edge tab */
+  .edge-handle {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    width: 20px;
+    min-height: 64px;
+    padding: 8px 2px;
+    border-radius: 0 11px 11px 0;
+    background: rgba(18, 19, 25, 0.74);
+    backdrop-filter: blur(10px);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-left: none;
+    box-shadow: 2px 4px 16px rgba(0, 0, 0, 0.32);
+    color: #9ca3af;
+    cursor: pointer;
+    transition:
+      width 160ms ease,
+      background-color 160ms ease,
+      color 160ms ease,
+      border-color 160ms ease;
   }
 
-  .folder-tab {
-    position: absolute;
-    top: 1px;
-    left: 2px;
-    width: 19px;
-    height: 8px;
-    border-radius: 4px 4px 0 0;
-    background: linear-gradient(180deg, #3b82f6 0%, #2563eb 100%);
+  .edge-handle.has-pins {
+    color: #93c5fd;
+    border-color: rgba(96, 165, 250, 0.28);
+  }
+
+  .edge-handle.live {
+    background: rgba(24, 34, 58, 0.86);
+    border-color: rgba(96, 165, 250, 0.45);
+  }
+
+  .handle-bar {
+    width: 3px;
+    height: 16px;
+    border-radius: 999px;
+    background: currentColor;
+    opacity: 0.65;
+  }
+
+  .handle-icon {
+    display: inline-flex;
     opacity: 0.9;
   }
 
-  .folder-back {
-    position: absolute;
-    inset: 6px 0 0 0;
-    border-radius: 5px 7px 7px 7px;
-    background: linear-gradient(180deg, #1e3a6e 0%, #172542 100%);
-    border: 1px solid rgba(96, 165, 250, 0.35);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  .handle-count {
+    font-size: 9.5px;
+    font-weight: 700;
+    line-height: 1;
+    color: #e4e4e7;
   }
 
-  .folder-sheets {
-    position: absolute;
-    left: 4px;
-    right: 4px;
-    top: 5px;
-    bottom: 5px;
-    pointer-events: none;
-  }
-
-  .empty-sheet {
-    position: absolute;
-    inset: 4px 3px 3px 3px;
-    border-radius: 3px;
-    background: rgba(255, 255, 255, 0.12);
-    border: 1px dashed rgba(255, 255, 255, 0.2);
-    transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
-  }
-
-  .folder-trigger:hover .empty-sheet,
-  .folder-trigger.open .empty-sheet {
-    transform: translateY(-4px);
-  }
-
-  .peek-card {
-    position: absolute;
-    left: 2px;
-    right: 2px;
-    top: 2px;
-    height: 22px;
-    border-radius: 3px;
-    overflow: hidden;
-    background: #0f172a;
-    border: 1px solid rgba(255, 255, 255, 0.36);
-    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
-    transform-origin: bottom center;
-    transform: translateY(calc(var(--peek-idx) * 2px - 2px))
-      rotate(calc((var(--peek-idx) - 1) * 5deg));
-    transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
-  }
-
-  .peek-card img {
-    display: block;
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-  }
-
-  .folder-trigger:hover .peek-card,
-  .folder-trigger.open .peek-card {
-    transform: translateY(calc(-9px - var(--peek-idx) * 2px))
-      rotate(calc((var(--peek-idx) - 1) * 9deg))
-      scale(1.04);
-  }
-
-  .folder-trigger.pulling .peek-card {
-    transform: translateY(-13px) rotate(calc((var(--peek-idx) - 1) * 11deg)) scale(1.06);
-  }
-
-  .folder-flap {
-    position: absolute;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    height: 24px;
-    border-radius: 6px 6px 7px 7px;
-    background: linear-gradient(165deg, rgba(59, 130, 246, 0.92) 0%, rgba(29, 78, 216, 0.94) 100%);
-    border: 1px solid rgba(147, 197, 253, 0.45);
-    box-shadow:
-      0 -1px 4px rgba(0, 0, 0, 0.28),
-      inset 0 1px 0 rgba(255, 255, 255, 0.32);
-    transform-origin: bottom center;
-    transform: rotateX(0deg);
-    transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    overflow: hidden;
-  }
-
-  .folder-trigger:hover .folder-flap,
-  .folder-trigger.open .folder-flap {
-    transform: rotateX(-34deg);
-  }
-
-  .folder-trigger.catching .folder-flap {
-    transform: rotateX(-44deg);
-  }
-
-  .flap-sheen {
-    position: absolute;
-    inset: 0;
-    background: linear-gradient(125deg, rgba(255, 255, 255, 0.24) 0%, transparent 55%);
-    pointer-events: none;
-  }
-
-  .flap-pin-mark {
-    display: inline-flex;
-    color: rgba(255, 255, 255, 0.92);
-    filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.3));
-  }
-
-  .folder-meta {
+  /* Glowing Drop Target when dragging selection or pin to left edge */
+  .drop-zone-pill {
     display: flex;
     flex-direction: column;
-    align-items: flex-start;
-    line-height: 1.2;
-  }
-
-  .folder-label {
-    font-size: 12.5px;
-    font-weight: 600;
-    color: #f4f4f5;
-  }
-
-  .folder-sub {
-    font-size: 10.5px;
-    color: #a1a1aa;
-  }
-
-  .folder-badge {
-    position: absolute;
-    top: -6px;
-    right: -6px;
-    min-width: 20px;
-    height: 20px;
-    padding: 0 5px;
-    border-radius: 999px;
-    background: #27272a;
-    border: 1.5px solid rgba(255, 255, 255, 0.2);
-    color: #f4f4f5;
-    font-size: 11px;
-    font-weight: 700;
-    display: inline-flex;
     align-items: center;
     justify-content: center;
-    box-shadow: 0 3px 10px rgba(0, 0, 0, 0.45);
-  }
-
-  .folder-badge.live {
-    background: #2563eb;
-    border-color: #93c5fd;
+    gap: 8px;
+    width: 88px;
+    min-height: 164px;
+    padding: 14px 8px;
+    border-radius: 0 16px 16px 0;
+    background: linear-gradient(160deg, rgba(37, 99, 235, 0.94) 0%, rgba(29, 78, 216, 0.96) 100%);
+    border: 1.5px solid rgba(191, 219, 254, 0.72);
+    border-left: none;
+    box-shadow:
+      6px 0 32px rgba(37, 99, 235, 0.52),
+      inset 0 1px 0 rgba(255, 255, 255, 0.35);
     color: #ffffff;
+    text-align: center;
+    animation: dropZoneIn 160ms cubic-bezier(0.22, 1, 0.36, 1);
   }
 
-  /* Expandable Pin Drawer */
-  .pin-drawer {
-    width: 356px;
-    max-width: calc(100vw - 32px);
-    max-height: min(56vh, 460px);
+  @keyframes dropZoneIn {
+    from {
+      opacity: 0;
+      transform: translateX(-18px) scale(0.95);
+    }
+    to {
+      opacity: 1;
+      transform: translateX(0) scale(1);
+    }
+  }
+
+  .drop-zone-icon {
+    display: inline-flex;
+    filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.3));
+  }
+
+  .drop-zone-label {
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1.25;
+  }
+
+  /* Hover-Expanded Sleek Pin Shelf */
+  .pin-shelf {
+    width: 232px;
+    max-height: min(68vh, 540px);
+    margin-left: 8px;
     display: flex;
     flex-direction: column;
     border-radius: 14px;
-    background: rgba(19, 20, 26, 0.95);
+    background: rgba(17, 18, 24, 0.94);
     backdrop-filter: blur(18px);
     border: 1px solid rgba(255, 255, 255, 0.14);
     box-shadow:
       0 18px 46px rgba(0, 0, 0, 0.56),
       inset 0 1px 0 rgba(255, 255, 255, 0.08);
     overflow: hidden;
-    transform-origin: bottom left;
-    animation: drawerPopIn 220ms cubic-bezier(0.22, 1, 0.36, 1);
+    transform-origin: left center;
+    animation: shelfSlideIn 190ms cubic-bezier(0.22, 1, 0.36, 1);
   }
 
-  @keyframes drawerPopIn {
+  @keyframes shelfSlideIn {
     from {
       opacity: 0;
-      transform: translateY(14px) scale(0.94);
+      transform: translateX(-14px) scale(0.96);
     }
     to {
       opacity: 1;
-      transform: translateY(0) scale(1);
+      transform: translateX(0) scale(1);
     }
   }
 
-  .drawer-header {
+  .shelf-header {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 10px 10px 10px 12px;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.09);
-    background: rgba(255, 255, 255, 0.02);
+    padding: 9px 10px 8px 12px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
   }
 
-  .drawer-title-group {
+  .shelf-title-wrap {
     display: inline-flex;
     align-items: center;
-    gap: 7px;
+    gap: 6px;
     color: #60a5fa;
   }
 
-  .drawer-title {
-    font-size: 12.5px;
+  .shelf-title {
+    font-size: 12px;
     font-weight: 600;
     color: #f4f4f5;
   }
 
-  .drawer-count {
-    font-size: 10.5px;
+  .shelf-count {
+    font-size: 10px;
     color: #a1a1aa;
-    background: rgba(255, 255, 255, 0.06);
+    background: rgba(255, 255, 255, 0.07);
     padding: 1px 6px;
     border-radius: 999px;
   }
 
-  .drawer-header-actions {
-    display: inline-flex;
-    align-items: center;
-    gap: 2px;
-  }
-
-  .hdr-btn {
+  .shelf-hdr-btn {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 24px;
-    height: 24px;
+    width: 22px;
+    height: 22px;
     border: none;
-    border-radius: 6px;
+    border-radius: 5px;
     background: transparent;
     color: #a1a1aa;
     cursor: pointer;
     transition: background-color 110ms ease, color 110ms ease;
   }
 
-  .hdr-btn:hover {
-    background: rgba(255, 255, 255, 0.1);
+  .shelf-hdr-btn:hover {
+    background: rgba(255, 255, 255, 0.12);
     color: #ffffff;
   }
 
-  .drawer-empty {
-    padding: 20px 16px;
+  .shelf-tip {
+    padding: 5px 10px 0 10px;
+    font-size: 10px;
+    color: #71717a;
     text-align: center;
   }
 
-  .empty-title {
-    font-size: 12.5px;
-    font-weight: 600;
-    color: #e4e4e7;
-    margin-bottom: 5px;
+  .shelf-empty {
+    padding: 20px 14px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    text-align: center;
+    color: #71717a;
   }
 
-  .empty-sub {
+  .empty-icon {
+    width: 34px;
+    height: 34px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.05);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: #60a5fa;
+  }
+
+  .empty-text {
     font-size: 11px;
-    line-height: 1.45;
+    line-height: 1.4;
     color: #9ca3af;
   }
 
-  .drawer-list {
+  .shelf-list {
     display: flex;
     flex-direction: column;
     gap: 8px;
-    padding: 10px;
+    padding: 8px 9px 10px 9px;
     overflow-y: auto;
   }
 
-  .pin-card {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 7px;
-    border-radius: 10px;
-    background: rgba(255, 255, 255, 0.04);
-    border: 1px solid rgba(255, 255, 255, 0.08);
+  .pin-tile {
+    position: relative;
+    height: 106px;
+    border-radius: 9px;
+    overflow: hidden;
+    background: #121216;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    cursor: grab;
     transition:
-      background-color 120ms ease,
-      border-color 120ms ease,
-      transform 160ms ease;
-    animation: cardSlideOut 240ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+      transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
+      border-color 140ms ease,
+      box-shadow 160ms ease;
+    animation: tileIn 200ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
     animation-delay: var(--stagger, 0ms);
   }
 
-  @keyframes cardSlideOut {
+  @keyframes tileIn {
     from {
       opacity: 0;
-      transform: translateY(10px) scale(0.97);
+      transform: translateX(-8px) scale(0.96);
     }
     to {
       opacity: 1;
-      transform: translateY(0) scale(1);
+      transform: translateX(0) scale(1);
     }
   }
 
-  .pin-card:hover {
-    background: rgba(255, 255, 255, 0.075);
-    border-color: rgba(255, 255, 255, 0.16);
+  .pin-tile:hover {
+    transform: translateY(-2px);
+    border-color: rgba(96, 165, 250, 0.65);
+    box-shadow: 0 8px 20px rgba(0, 0, 0, 0.45);
   }
 
-  .pin-card.on-screen {
-    border-color: rgba(59, 130, 246, 0.36);
-    background: rgba(37, 99, 235, 0.08);
+  .pin-tile:active {
+    cursor: grabbing;
+    transform: scale(0.98);
   }
 
-  .pin-card.editing {
+  .pin-tile.live {
+    border-color: rgba(59, 130, 246, 0.55);
+  }
+
+  .pin-tile.editing {
     border-color: #60a5fa;
-    box-shadow: 0 0 0 1px rgba(96, 165, 250, 0.35);
+    box-shadow: 0 0 0 1.5px rgba(96, 165, 250, 0.4);
   }
 
-  .thumb-wrap {
-    position: relative;
-    width: 82px;
-    height: 58px;
-    flex-shrink: 0;
-    padding: 0;
-    border-radius: 7px;
-    overflow: hidden;
-    border: 1px solid rgba(255, 255, 255, 0.14);
-    background: #121216;
-    cursor: pointer;
-  }
-
-  .thumb-img {
+  .tile-img {
     display: block;
     width: 100%;
     height: 100%;
     object-fit: cover;
-    transition: transform 180ms ease;
+    pointer-events: none;
   }
 
-  .thumb-wrap:hover .thumb-img {
-    transform: scale(1.06);
-  }
-
-  .thumb-edit-badge {
+  .tile-top-bar {
     position: absolute;
-    right: 4px;
-    bottom: 4px;
-    width: 18px;
-    height: 18px;
-    border-radius: 5px;
-    background: rgba(18, 18, 24, 0.85);
-    color: #e4e4e7;
+    inset: 0;
+    padding: 5px 6px;
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    background: linear-gradient(180deg, rgba(10, 10, 14, 0.65) 0%, transparent 45%);
+    pointer-events: none;
+  }
+
+  .tile-dim {
+    font-size: 9.5px;
+    color: rgba(244, 244, 245, 0.85);
+    background: rgba(15, 15, 20, 0.72);
+    padding: 1px 5px;
+    border-radius: 4px;
+  }
+
+  .live-pill {
+    pointer-events: auto;
     display: inline-flex;
     align-items: center;
-    justify-content: center;
+    gap: 4px;
+    padding: 1px 6px;
+    border: 1px solid rgba(96, 165, 250, 0.45);
+    border-radius: 999px;
+    background: rgba(23, 37, 84, 0.88);
+    color: #93c5fd;
+    font-size: 9.5px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background-color 110ms ease;
+  }
+
+  .live-pill:hover {
+    background: rgba(30, 64, 175, 0.96);
+    color: #ffffff;
+  }
+
+  .live-dot {
+    width: 5px;
+    height: 5px;
+    border-radius: 999px;
+    background: #60a5fa;
+    box-shadow: 0 0 6px #60a5fa;
+  }
+
+  .tile-micro-actions {
+    pointer-events: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
     opacity: 0;
     transition: opacity 120ms ease;
   }
 
-  .thumb-wrap:hover .thumb-edit-badge {
+  .pin-tile:hover .tile-micro-actions {
     opacity: 1;
   }
 
-  .card-body {
-    flex: 1;
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-  }
-
-  .card-meta {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 6px;
-  }
-
-  .card-id {
-    font-size: 12px;
-    font-weight: 600;
-    color: #f4f4f5;
-  }
-
-  .card-dim {
-    font-size: 10.5px;
-    color: #9ca3af;
-  }
-
-  .card-status-row {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-  }
-
-  .status-pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    font-size: 10.5px;
-    color: #a1a1aa;
-  }
-
-  .status-pill.live {
-    color: #60a5fa;
-    font-weight: 500;
-  }
-
-  .status-dot {
-    width: 6px;
-    height: 6px;
-    border-radius: 999px;
-    background: #52525b;
-  }
-
-  .status-pill.live .status-dot {
-    background: #3b82f6;
-    box-shadow: 0 0 6px rgba(59, 130, 246, 0.75);
-  }
-
-  .scale-pill {
-    font-size: 10px;
-    color: #a1a1aa;
-    background: rgba(255, 255, 255, 0.06);
-    padding: 0 5px;
-    border-radius: 4px;
-  }
-
-  .card-actions {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    margin-top: 2px;
-  }
-
-  .card-btn {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    height: 24px;
-    padding: 0 8px;
-    border-radius: 6px;
-    border: 1px solid transparent;
-    font-size: 11px;
-    font-weight: 600;
-    cursor: pointer;
-    transition: background-color 110ms ease, color 110ms ease, border-color 110ms ease;
-  }
-
-  .card-btn.pull {
-    background: #2563eb;
-    color: #ffffff;
-  }
-
-  .card-btn.pull:hover {
-    background: #1d4ed8;
-  }
-
-  .card-btn.tuck {
-    background: rgba(255, 255, 255, 0.08);
-    border-color: rgba(255, 255, 255, 0.12);
-    color: #e4e4e7;
-  }
-
-  .card-btn.tuck:hover {
-    background: rgba(255, 255, 255, 0.14);
-    color: #ffffff;
-  }
-
-  .card-icon-btn {
+  .micro-btn {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 24px;
-    height: 24px;
+    width: 20px;
+    height: 20px;
     padding: 0;
     border: none;
-    border-radius: 6px;
-    background: rgba(255, 255, 255, 0.06);
-    color: #d4d4d8;
+    border-radius: 5px;
+    background: rgba(15, 15, 20, 0.82);
+    color: #e4e4e7;
     cursor: pointer;
     transition: background-color 110ms ease, color 110ms ease;
   }
 
-  .card-icon-btn:hover {
-    background: rgba(255, 255, 255, 0.14);
+  .micro-btn:hover {
+    background: rgba(37, 99, 235, 0.9);
     color: #ffffff;
   }
 
-  .card-icon-btn.copied {
-    background: rgba(34, 197, 94, 0.22);
-    color: #4ade80;
+  .micro-btn.copied {
+    background: rgba(22, 163, 74, 0.9);
+    color: #ffffff;
   }
 
-  .card-icon-btn.danger:hover {
-    background: rgba(239, 68, 68, 0.22);
-    color: #f87171;
+  .micro-btn.danger:hover {
+    background: rgba(220, 38, 38, 0.9);
+    color: #ffffff;
   }
 </style>

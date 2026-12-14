@@ -13,6 +13,7 @@
 use std::ffi::OsStr;
 use std::io::Cursor;
 use std::os::windows::ffi::OsStrExt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::Arc;
 
@@ -31,18 +32,29 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
     DispatchMessageW, GetClientRect, GetCursorPos, GetMessageW, GetWindowLongPtrW, GetWindowRect,
     IsWindowVisible, KillTimer, LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassW,
-    SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, TrackPopupMenu,
-    TranslateMessage, CS_DBLCLKS, GWLP_USERDATA, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION,
-    HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_TOPMOST, IDC_ARROW, MF_SEPARATOR,
-    MF_STRING, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE,
-    SW_SHOWNOACTIVATE, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_DESTROY,
-    WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_MOUSEWHEEL, WM_NCDESTROY,
-    WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCRBUTTONUP, WM_PAINT, WM_RBUTTONUP, WM_SIZING, WM_TIMER,
-    WMSZ_BOTTOM, WMSZ_BOTTOMLEFT, WMSZ_LEFT, WMSZ_TOP, WMSZ_TOPLEFT,
-    WMSZ_TOPRIGHT, WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    SetForegroundWindow, SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW, SetWindowPos,
+    ShowWindow, TrackPopupMenu, TranslateMessage, CS_DBLCLKS, GWLP_USERDATA, HTBOTTOM,
+    HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
+    HWND_TOPMOST, IDC_ARROW, LWA_ALPHA, MF_SEPARATOR, MF_STRING, MSG, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP,
+    WM_DESTROY, WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_KEYDOWN, WM_LBUTTONDBLCLK,
+    WM_MOUSEWHEEL, WM_MOVING, WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN,
+    WM_NCRBUTTONUP, WM_PAINT, WM_RBUTTONUP, WM_SIZING, WM_TIMER, WMSZ_BOTTOM, WMSZ_BOTTOMLEFT,
+    WMSZ_LEFT, WMSZ_TOP, WMSZ_TOPLEFT, WMSZ_TOPRIGHT, WNDCLASSW, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
 };
 
+use crate::windows::pin_dropzone;
 use crate::{PinEventCallback, PinWindowEvent, PinWindowHandle, PlatformError, PlatformResult};
+
+static OVERLAY_SUPPRESS_PINS: AtomicBool = AtomicBool::new(false);
+
+pub fn set_overlay_suppress_pins(suppressed: bool) {
+    OVERLAY_SUPPRESS_PINS.store(suppressed, Ordering::Release);
+    if suppressed {
+        pin_dropzone::hide_drop_zone();
+    }
+}
 
 const FRAME_PAD: i32 = 2;
 const RESIZE_GRAB_PX: i32 = 8;
@@ -57,6 +69,7 @@ const TOPMOST_INTERVAL_MS: u32 = 1500;
 const WM_KC_PIN_UPDATE_IMAGE: u32 = WM_APP + 1;
 const WM_KC_PIN_SET_VISIBLE: u32 = WM_APP + 2;
 const WM_KC_PIN_DESTROY: u32 = WM_APP + 3;
+const WM_KC_PIN_MOVE_AND_SHOW: u32 = WM_APP + 4;
 
 const CMD_EDIT: usize = 1001;
 const CMD_COPY: usize = 1002;
@@ -78,6 +91,8 @@ struct PinState {
     height: u32,
     scale: f32,
     bgra: Vec<u8>,
+    is_move_drag: bool,
+    in_drop_zone: bool,
     on_event: PinEventCallback,
 }
 
@@ -283,6 +298,42 @@ unsafe extern "system" fn pin_wnd_proc(
             }
             LRESULT(HTCAPTION as isize)
         }
+        WM_NCLBUTTONDOWN => {
+            if !ptr.is_null() {
+                let state = &mut *ptr;
+                state.is_move_drag = (wparam.0 as u32) == HTCAPTION;
+                state.in_drop_zone = false;
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_ENTERSIZEMOVE => {
+            if !ptr.is_null() {
+                let state = &mut *ptr;
+                if state.is_move_drag {
+                    state.in_drop_zone = false;
+                    pin_dropzone::show_drop_zone(false);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_MOVING => {
+            if !ptr.is_null() {
+                let state = &mut *ptr;
+                if state.is_move_drag {
+                    let mut pt = POINT::default();
+                    if GetCursorPos(&mut pt).is_ok() {
+                        let armed = pin_dropzone::is_in_drop_zone(pt.x);
+                        if armed != state.in_drop_zone {
+                            state.in_drop_zone = armed;
+                            pin_dropzone::show_drop_zone(armed);
+                            let alpha = if armed { 150 } else { 255 };
+                            let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), alpha, LWA_ALPHA);
+                        }
+                    }
+                }
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
         WM_SIZING => {
             if !ptr.is_null() && lparam.0 != 0 {
                 let state = &mut *ptr;
@@ -295,22 +346,40 @@ unsafe extern "system" fn pin_wnd_proc(
         }
         WM_EXITSIZEMOVE => {
             if !ptr.is_null() {
-                let state = &*ptr;
+                let state = &mut *ptr;
+                let was_move = state.is_move_drag;
+                let was_armed = state.in_drop_zone;
+                state.is_move_drag = false;
+                state.in_drop_zone = false;
+                if was_move {
+                    pin_dropzone::hide_drop_zone();
+                    let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
+                }
+                if was_move && was_armed {
+                    let _ = ShowWindow(hwnd, SW_HIDE);
+                    (state.on_event)(PinWindowEvent::TuckToFolder(state.id));
+                    return LRESULT(0);
+                }
                 emit_geometry(hwnd, state);
-                let _ = SetWindowPos(
-                    hwnd,
-                    HWND_TOPMOST,
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-                );
+                if !OVERLAY_SUPPRESS_PINS.load(Ordering::Acquire) {
+                    let _ = SetWindowPos(
+                        hwnd,
+                        HWND_TOPMOST,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                    );
+                }
             }
             LRESULT(0)
         }
         WM_TIMER => {
-            if wparam.0 == TOPMOST_TIMER_ID && IsWindowVisible(hwnd).as_bool() {
+            if wparam.0 == TOPMOST_TIMER_ID
+                && !OVERLAY_SUPPRESS_PINS.load(Ordering::Acquire)
+                && IsWindowVisible(hwnd).as_bool()
+            {
                 let _ = SetWindowPos(
                     hwnd,
                     HWND_TOPMOST,
@@ -411,7 +480,8 @@ unsafe extern "system" fn pin_wnd_proc(
             LRESULT(0)
         }
         WM_KC_PIN_SET_VISIBLE => {
-            if wparam.0 != 0 {
+            if wparam.0 != 0 && !OVERLAY_SUPPRESS_PINS.load(Ordering::Acquire) {
+                let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
                 let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
                 let _ = SetWindowPos(
                     hwnd,
@@ -425,6 +495,35 @@ unsafe extern "system" fn pin_wnd_proc(
                 let _ = InvalidateRect(hwnd, None, false);
             } else {
                 let _ = ShowWindow(hwnd, SW_HIDE);
+            }
+            LRESULT(0)
+        }
+        WM_KC_PIN_MOVE_AND_SHOW => {
+            let x = wparam.0 as i32;
+            let y = lparam.0 as i32;
+            let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
+            if !OVERLAY_SUPPRESS_PINS.load(Ordering::Acquire) {
+                let _ = SetWindowPos(
+                    hwnd,
+                    HWND_TOPMOST,
+                    x,
+                    y,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+                let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                let _ = InvalidateRect(hwnd, None, false);
+            } else {
+                let _ = SetWindowPos(
+                    hwnd,
+                    HWND_TOPMOST,
+                    x,
+                    y,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOACTIVATE,
+                );
             }
             LRESULT(0)
         }
@@ -549,7 +648,7 @@ pub fn spawn_managed_pin(
                 let _ = RegisterClassW(&wc);
 
                 let Ok(hwnd) = CreateWindowExW(
-                    WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+                    WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
                     PCWSTR(class_name.as_ptr()),
                     PCWSTR(title.as_ptr()),
                     WS_POPUP,
@@ -566,18 +665,21 @@ pub fn spawn_managed_pin(
                     return;
                 };
 
+                let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
                 let state = Box::new(PinState {
                     id: pin_id,
                     width: decoded.width,
                     height: decoded.height,
                     scale: init_scale,
                     bgra: decoded.bgra,
+                    is_move_drag: false,
+                    in_drop_zone: false,
                     on_event,
                 });
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(state) as isize);
                 let _ = SetTimer(hwnd, TOPMOST_TIMER_ID, TOPMOST_INTERVAL_MS, None);
 
-                if initially_visible {
+                if initially_visible && !OVERLAY_SUPPRESS_PINS.load(Ordering::Acquire) {
                     let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
                     let _ = SetWindowPos(
                         hwnd,
@@ -637,6 +739,18 @@ pub fn set_managed_pin_visible(handle: PinWindowHandle, visible: bool) {
             WM_KC_PIN_SET_VISIBLE,
             WPARAM(usize::from(visible)),
             LPARAM(0),
+        )
+    };
+}
+
+pub fn move_and_show_managed_pin(handle: PinWindowHandle, screen_x: i32, screen_y: i32) {
+    let hwnd = HWND(handle.0 as *mut core::ffi::c_void);
+    let _ = unsafe {
+        PostMessageW(
+            hwnd,
+            WM_KC_PIN_MOVE_AND_SHOW,
+            WPARAM(screen_x as usize),
+            LPARAM(screen_y as isize),
         )
     };
 }

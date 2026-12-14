@@ -89,12 +89,14 @@ fn attach_overlay_handlers(app: &AppHandle, win: &WebviewWindow) {
             let _ = win_clone.eval("window.__kcClearOverlay && window.__kcClearOverlay()");
             let _ = win_clone.hide();
             clear_pending_capture(&app_handle);
+            crate::pins::restore_visible_pins_after_overlay(&app_handle);
         }
         WindowEvent::Destroyed => {
             let state = app_handle.state::<AppState>();
             state.overlay_ready.store(false, Ordering::Release);
             state.overlay_active.store(false, Ordering::Release);
             clear_pending_capture(&app_handle);
+            crate::pins::restore_visible_pins_after_overlay(&app_handle);
             logger::log_line("INFO", "screenshot overlay destroyed");
         }
         _ => {}
@@ -189,10 +191,17 @@ pub fn open_screenshot_overlay_async(app: AppHandle, mode: String) {
             let started = std::time::Instant::now();
             let state = app_worker.state::<AppState>();
 
+            // Temporarily hide live floating pins before capturing so they never bake into screenshots or overlap the overlay
+            let had_visible_pins = crate::pins::suspend_visible_pins_for_overlay(&app_worker);
+            if had_visible_pins {
+                std::thread::sleep(std::time::Duration::from_millis(28));
+            }
+
             let frame = match state.platform.capture_virtual_screen() {
                 Ok(f) => f,
                 Err(e) => {
                     state.overlay_active.store(false, Ordering::Release);
+                    crate::pins::restore_visible_pins_after_overlay(&app_worker);
                     logger::log_line("ERROR", &format!("screen capture failed: {e}"));
                     return;
                 }
@@ -282,6 +291,7 @@ pub fn open_pin_editor_overlay(app: AppHandle, pin_id: u64) {
     };
 
     state.overlay_active.store(true, Ordering::Release);
+    let _ = crate::pins::suspend_visible_pins_for_overlay(&app);
 
     let capture_id = state.capture_seq.fetch_add(1, Ordering::Relaxed);
     let shot_cfg = state
@@ -362,6 +372,7 @@ pub fn close_screenshot_overlay(app: &AppHandle) {
             let _ = win.eval("window.__kcClearOverlay && window.__kcClearOverlay()");
             let _ = win.hide();
         }
+        crate::pins::restore_visible_pins_after_overlay(&app_ui);
     });
 }
 

@@ -140,7 +140,7 @@ export async function getRuntimeStatus(): Promise<RuntimeStatus> {
       autostart: browserPreviewConfig.system.autostart,
       os_snipping_prtsc_enabled: false,
       elevated_mismatch: false,
-      version: '0.1.22',
+      version: '0.1.23',
       config_path: 'C:\\Users\\user\\AppData\\Roaming\\KeyCraft\\config\\config.json',
       default_screenshots_dir: 'C:\\Users\\user\\Pictures\\KeyCraft',
     };
@@ -156,7 +156,7 @@ export async function relaunchElevated(): Promise<void> {
 export async function getUpdateStatus(): Promise<UpdateInfo> {
   if (!isTauriRuntime()) {
     return {
-      current_version: '0.1.22',
+      current_version: '0.1.23',
       latest_version: null,
       update_available: false,
       release_url: null,
@@ -175,8 +175,8 @@ export async function getUpdateStatus(): Promise<UpdateInfo> {
 export async function checkForUpdate(): Promise<UpdateInfo> {
   if (!isTauriRuntime()) {
     return {
-      current_version: '0.1.22',
-      latest_version: '0.1.22',
+      current_version: '0.1.23',
+      latest_version: '0.1.23',
       update_available: false,
       release_url: 'https://github.com/arch-revan-dev/KeyCraft/releases',
       download_url: null,
@@ -329,6 +329,23 @@ export async function pinSetVisible(id: number, visible: boolean): Promise<PinSu
     return found;
   }
   return invoke<PinSummary>('pin_set_visible', { id, visible });
+}
+
+export async function pinDropOnScreen(
+  id: number,
+  screenX: number,
+  screenY: number,
+  closeOverlay = false
+): Promise<PinSummary> {
+  if (!isTauriRuntime()) {
+    devPins = devPins.map((p) =>
+      p.id === id ? { ...p, screen_x: screenX, screen_y: screenY, pinned_on_screen: true } : p
+    );
+    const found = devPins.find((p) => p.id === id);
+    if (!found) throw new Error('pin not found');
+    return found;
+  }
+  return invoke<PinSummary>('pin_drop_on_screen', { id, screenX, screenY, closeOverlay });
 }
 
 export async function pinOpenEditor(id: number): Promise<void> {

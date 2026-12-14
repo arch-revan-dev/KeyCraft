@@ -19,7 +19,6 @@
     Copy,
     Save,
     Pin,
-    FolderDown,
     Check,
     X,
     GripHorizontal,
@@ -34,6 +33,7 @@
     listPinnedScreenshots,
     pinCopy,
     pinDelete,
+    pinDropOnScreen,
     pinOpenEditor,
     pinSaveEdited,
     pinSetVisible,
@@ -150,6 +150,17 @@
   let pins = $state<PinSummary[]>([]);
   let folderOpen = $state(false);
   let folderMotion = $state<'idle' | 'catching' | 'bouncing' | 'pulling'>('idle');
+  let draggingPin = $state<{
+    pin: PinSummary;
+    src: string;
+    startX: number;
+    startY: number;
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    moved: boolean;
+  } | null>(null);
   let flyGhost = $state<{
     id: number;
     src: string;
@@ -168,7 +179,15 @@
   let flyTimer: ReturnType<typeof setTimeout> | null = null;
   let pinEditPending = false;
 
+  const EDGE_DROP_PX = 92;
   const isPinEditMode = $derived(meta?.edit_pin_id != null);
+  const dropArmed = $derived(
+    (activeResize === 'move' && !isPinEditMode && cursor.x <= EDGE_DROP_PX) ||
+      (draggingPin !== null && draggingPin.moved && draggingPin.x <= EDGE_DROP_PX)
+  );
+  const dropHint = $derived(
+    draggingPin !== null ? 'Отпустите — в папку' : 'Отпустите — в папочку'
+  );
 
   let lastFocusedPromptId = 0;
   $effect(() => {
@@ -497,6 +516,7 @@
       spaceHeld = false;
       draggingText = false;
       folderOpen = false;
+      draggingPin = null;
       flyGhost = null;
       folderMotion = 'idle';
       pinEditPending = false;
@@ -529,6 +549,7 @@
       spaceHeld = false;
       draggingText = false;
       folderOpen = false;
+      draggingPin = null;
       pinEditPending = false;
       zoom = 1;
       panX = 0;
@@ -926,6 +947,7 @@
   }
 
   const rootCursor = $derived.by(() => {
+    if (draggingPin?.moved) return 'grabbing';
     if (panning) return 'grabbing';
     if (spaceHeld && zoom > 1) return 'grab';
     if (activeResize) return cursorForHandle(activeResize);
@@ -1226,6 +1248,16 @@
     const sy = e.clientY;
     cursor = { x: sx, y: sy, visible: true };
 
+    if (draggingPin) {
+      const moved =
+        draggingPin.moved || Math.hypot(sx - draggingPin.startX, sy - draggingPin.startY) >= 6;
+      if (moved && !draggingPin.moved) {
+        folderOpen = false;
+      }
+      draggingPin = { ...draggingPin, x: sx, y: sy, moved };
+      return;
+    }
+
     if (panning) {
       const p = clampPan(panStart.panX + (sx - panStart.x), panStart.panY + (sy - panStart.y), zoom);
       panX = p.x;
@@ -1293,6 +1325,19 @@
       rootEl.releasePointerCapture(e.pointerId);
     }
 
+    if (draggingPin) {
+      const dp = draggingPin;
+      draggingPin = null;
+      if (!dp.moved) {
+        void handleEditPin(dp.pin);
+      } else if (dp.x <= EDGE_DROP_PX) {
+        void handleTuckPinDirect(dp.pin);
+      } else {
+        void handleDropPinToScreen(dp);
+      }
+      return;
+    }
+
     if (panning) {
       panning = false;
       return;
@@ -1316,8 +1361,14 @@
     }
 
     if (activeResize) {
+      const wasMove = activeResize === 'move';
+      const droppedIntoFolder = wasMove && !isPinEditMode && e.clientX <= EDGE_DROP_PX;
       activeResize = null;
       resizeOriginSel = null;
+      if (droppedIntoFolder) {
+        void handlePin(true);
+        return;
+      }
       redraw();
       return;
     }
@@ -1467,9 +1518,9 @@
           fromY: tl.y,
           fromW,
           fromH,
-          toX: 28,
-          toY: viewportH - 64,
-          toW: 48,
+          toX: 8,
+          toY: Math.round(viewportH / 2 - 20),
+          toW: 44,
           toH: 34,
         },
         () => {
@@ -1479,7 +1530,7 @@
       return;
     }
 
-    // Play tactile fly-into-folder animation, then spawn the ironclad desktop pin window
+    // Play crisp fly-into-edge-folder animation, then spawn the ironclad desktop pin window
     triggerFlyAnimation(
       {
         src: png,
@@ -1488,9 +1539,9 @@
         fromY: tl.y,
         fromW,
         fromH,
-        toX: 28,
-        toY: viewportH - 64,
-        toW: 48,
+        toX: 8,
+        toY: Math.round(viewportH / 2 - 20),
+        toW: 44,
         toH: 34,
       },
       async () => {
@@ -1517,45 +1568,44 @@
     }
   }
 
-  async function handlePullOutPin(pin: PinSummary, sourceRect: DOMRect | null) {
-    const startX = sourceRect ? sourceRect.left + 8 : 28;
-    const startY = sourceRect ? sourceRect.top + 8 : viewportH - 64;
-    const targetW = Math.min(260, Math.max(120, Math.round(pin.width * 0.45)));
-    const targetH = Math.min(180, Math.max(84, Math.round((targetW * pin.height) / Math.max(1, pin.width))));
-    const targetX = Math.max(120, Math.min(viewportW - targetW - 40, Math.round(viewportW * 0.44)));
-    const targetY = Math.max(80, Math.min(viewportH - targetH - 120, Math.round(viewportH * 0.24)));
-
-    triggerFlyAnimation({
+  function startDragPinFromFolder(pin: PinSummary, e: PointerEvent) {
+    const aspect = Math.max(0.35, Math.min(2.8, pin.width / Math.max(1, pin.height)));
+    const w = Math.min(240, Math.max(120, Math.round(pin.width * 0.45)));
+    const h = Math.min(180, Math.max(84, Math.round(w / aspect)));
+    if (e.pointerId && rootEl) {
+      try {
+        rootEl.setPointerCapture(e.pointerId);
+      } catch {
+        // Synthetic pointer event from keyboard
+      }
+    }
+    draggingPin = {
+      pin,
       src: getPinThumbnailUrl(pin),
-      mode: 'out',
-      fromX: startX,
-      fromY: startY,
-      fromW: 64,
-      fromH: 46,
-      toX: targetX,
-      toY: targetY,
-      toW: targetW,
-      toH: targetH,
-    });
-    await pinSetVisible(pin.id, true);
+      startX: e.clientX,
+      startY: e.clientY,
+      x: e.clientX,
+      y: e.clientY,
+      w,
+      h,
+      moved: false,
+    };
+  }
+
+  async function handleDropPinToScreen(dp: NonNullable<typeof draggingPin>) {
+    const physX = (meta?.origin_x ?? 0) + Math.round((dp.x - dp.w / 2) * scaleX);
+    const physY = (meta?.origin_y ?? 0) + Math.round((dp.y - dp.h / 2) * scaleY);
+    const shouldClose = phase === 'selecting' && !isPinEditMode;
+    await pinDropOnScreen(dp.pin.id, physX, physY, shouldClose);
     await refreshPins();
   }
 
-  async function handleTuckInPin(pin: PinSummary, sourceRect: DOMRect | null) {
-    const startX = sourceRect ? sourceRect.left + 20 : Math.round(viewportW * 0.42);
-    const startY = sourceRect ? sourceRect.top - 40 : Math.round(viewportH * 0.28);
-    triggerFlyAnimation({
-      src: getPinThumbnailUrl(pin),
-      mode: 'in',
-      fromX: startX,
-      fromY: Math.max(40, startY),
-      fromW: 150,
-      fromH: 100,
-      toX: 28,
-      toY: viewportH - 64,
-      toW: 48,
-      toH: 34,
-    });
+  async function handleTuckPinDirect(pin: PinSummary) {
+    folderMotion = 'bouncing';
+    if (folderMotionTimer !== null) clearTimeout(folderMotionTimer);
+    folderMotionTimer = setTimeout(() => {
+      folderMotion = 'idle';
+    }, 380);
     await pinSetVisible(pin.id, false);
     await refreshPins();
   }
@@ -1610,10 +1660,6 @@
   async function handleDeletePin(pin: PinSummary) {
     await pinDelete(pin.id);
     await refreshPins();
-  }
-
-  async function handleShowAllPins() {
-    pins = await pinsSetAllVisible(true);
   }
 
   async function handleTuckAllPins() {
@@ -1950,10 +1996,7 @@
             <span>Сохранить закреп</span>
           </button>
         {:else}
-          <button type="button" class="tool-btn" title="Сложить в папочку закрепов (не закрывая скриншотер)" onclick={() => handlePin(true)}>
-            <FolderDown size={15} strokeWidth={1.6} />
-          </button>
-          <button type="button" class="tool-btn" title="Закрепить поверх всех окон (железнобетонно)" onclick={() => handlePin(false)}>
+          <button type="button" class="tool-btn" title="Закрепить поверх всех окон (перетащите к левому краю, чтобы убрать в папочку)" onclick={() => handlePin(false)}>
             <Pin size={15} strokeWidth={1.6} />
           </button>
           <button type="button" class="tool-btn" title={`Сохранить ${(meta?.image_format ?? 'png').toUpperCase()} (Ctrl+S)`} onclick={handleSave}>
@@ -1974,18 +2017,33 @@
   <PinFolderDock
     {pins}
     open={folderOpen}
+    {dropArmed}
+    {dropHint}
     {folderMotion}
-    faded={isDrawingOrResizing || draggingSelection}
+    hidden={draftItem !== null || draggingSelection || (activeResize !== null && activeResize !== 'move')}
     editingPinId={meta?.edit_pin_id ?? null}
-    ontoggle={() => (folderOpen = !folderOpen)}
-    onpullout={handlePullOutPin}
-    ontuckin={handleTuckInPin}
-    onedit={handleEditPin}
+    onhoverchange={(hovered) => {
+      if (!draggingPin?.moved) folderOpen = hovered;
+    }}
+    onstartdragpin={startDragPinFromFolder}
+    ontuckpin={handleTuckPinDirect}
     oncopy={handleCopyPin}
     ondelete={handleDeletePin}
-    onshowall={handleShowAllPins}
     ontuckall={handleTuckAllPins}
   />
+
+  {#if draggingPin && draggingPin.moved}
+    <div
+      class="drag-pin-ghost"
+      class:tucking={draggingPin.x <= EDGE_DROP_PX}
+      style={`left:${draggingPin.x - draggingPin.w / 2}px;top:${draggingPin.y - draggingPin.h / 2}px;width:${draggingPin.w}px;height:${draggingPin.h}px`}
+    >
+      <img src={draggingPin.src} alt="" draggable="false" />
+      <span class="drag-pin-caption">
+        {draggingPin.x <= EDGE_DROP_PX ? 'В папочку' : 'Отпустите — закрепить здесь'}
+      </span>
+    </div>
+  {/if}
 
   {#if flyGhost}
     {#key flyGhost.id}
@@ -2410,6 +2468,47 @@
   .edit-banner {
     border-color: rgba(96, 165, 250, 0.45);
     color: #dbeafe;
+  }
+
+  .drag-pin-ghost {
+    position: fixed;
+    z-index: 45;
+    border-radius: 10px;
+    overflow: hidden;
+    border: 2px solid #60a5fa;
+    box-shadow:
+      0 18px 46px rgba(0, 0, 0, 0.55),
+      0 0 0 1px rgba(255, 255, 255, 0.25);
+    pointer-events: none;
+    transition: opacity 120ms ease, transform 120ms ease, border-color 120ms ease;
+  }
+
+  .drag-pin-ghost.tucking {
+    opacity: 0.62;
+    transform: scale(0.72) rotate(-6deg);
+    border-color: #93c5fd;
+  }
+
+  .drag-pin-ghost img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+
+  .drag-pin-caption {
+    position: absolute;
+    left: 50%;
+    bottom: 8px;
+    transform: translateX(-50%);
+    padding: 3px 9px;
+    border-radius: 999px;
+    background: rgba(15, 16, 22, 0.88);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    color: #f4f4f5;
+    font-size: 10.5px;
+    font-weight: 600;
+    white-space: nowrap;
   }
 
   .fly-ghost {

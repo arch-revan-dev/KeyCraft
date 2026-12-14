@@ -253,6 +253,7 @@ pub fn run() {
             commands::screenshot_close,
             commands::list_pinned_screenshots,
             commands::pin_set_visible,
+            commands::pin_drop_on_screen,
             commands::pin_open_editor,
             commands::pin_save_edited,
             commands::pin_copy,

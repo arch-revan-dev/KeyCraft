@@ -460,6 +460,8 @@ pub fn screenshot_pin_png(
     let show_on_screen = !stash_only.unwrap_or(false);
     if show_on_screen {
         windows_mgr::close_screenshot_overlay(&app);
+        let state = app.state::<AppState>();
+        state.platform.set_pins_suppressed_for_overlay(false);
     }
     pins::create_pin(&app, bytes, screen_x, screen_y, show_on_screen)
 }
@@ -476,6 +478,23 @@ pub fn pin_set_visible(app: AppHandle, id: u64, visible: bool) -> Result<pins::P
 }
 
 #[tauri::command]
+pub fn pin_drop_on_screen(
+    app: AppHandle,
+    id: u64,
+    screen_x: i32,
+    screen_y: i32,
+    close_overlay: Option<bool>,
+) -> Result<pins::PinSummary, String> {
+    if close_overlay.unwrap_or(false) {
+        windows_mgr::close_screenshot_overlay(&app);
+        // Clear suppression synchronously so the dropped pin shows immediately
+        let state = app.state::<AppState>();
+        state.platform.set_pins_suppressed_for_overlay(false);
+    }
+    pins::drop_pin_on_screen(&app, id, screen_x, screen_y)
+}
+
+#[tauri::command]
 pub fn pin_open_editor(app: AppHandle, id: u64) {
     windows_mgr::open_pin_editor_overlay(app, id);
 }
@@ -488,6 +507,8 @@ pub fn pin_save_edited(
 ) -> Result<pins::PinSummary, String> {
     let bytes = decode_image_data_url(&png_base64)?;
     windows_mgr::close_screenshot_overlay(&app);
+    let state = app.state::<AppState>();
+    state.platform.set_pins_suppressed_for_overlay(false);
     pins::save_edited_pin(&app, id, bytes)
 }
 

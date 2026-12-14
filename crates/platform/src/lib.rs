@@ -214,6 +214,18 @@ pub trait PlatformBackend: Send + Sync {
     /// Show (always-on-top) or hide (tuck to folder) an existing managed pinned screenshot window.
     fn set_managed_pin_visible(&self, _handle: PinWindowHandle, _visible: bool) {}
 
+    /// Move an existing managed pinned screenshot window to `(screen_x, screen_y)` and show it on top.
+    fn move_and_show_managed_pin(
+        &self,
+        _handle: PinWindowHandle,
+        _screen_x: i32,
+        _screen_y: i32,
+    ) {
+    }
+
+    /// Suppress periodic topmost re-assertion on floating pins while the screenshot overlay is open.
+    fn set_pins_suppressed_for_overlay(&self, _suppressed: bool) {}
+
     /// Permanently destroy an existing managed pinned screenshot window.
     fn destroy_managed_pin(&self, _handle: PinWindowHandle) {}
 

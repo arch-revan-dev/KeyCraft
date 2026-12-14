@@ -9,6 +9,7 @@ pub mod hook;
 pub mod hotkeys;
 pub mod http;
 pub mod injector;
+pub mod pin_dropzone;
 pub mod pin_window;
 
 use std::sync::atomic::AtomicBool;
@@ -170,6 +171,19 @@ impl PlatformBackend for WindowsBackend {
 
     fn set_managed_pin_visible(&self, handle: crate::PinWindowHandle, visible: bool) {
         pin_window::set_managed_pin_visible(handle, visible);
+    }
+
+    fn move_and_show_managed_pin(
+        &self,
+        handle: crate::PinWindowHandle,
+        screen_x: i32,
+        screen_y: i32,
+    ) {
+        pin_window::move_and_show_managed_pin(handle, screen_x, screen_y);
+    }
+
+    fn set_pins_suppressed_for_overlay(&self, suppressed: bool) {
+        pin_window::set_overlay_suppress_pins(suppressed);
     }
 
     fn destroy_managed_pin(&self, handle: crate::PinWindowHandle) {
