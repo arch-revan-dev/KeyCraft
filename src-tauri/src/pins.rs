@@ -181,8 +181,9 @@ impl PinStore {
                 if pinned_on_screen {
                     last.summary.pinned_on_screen = true;
                 }
+                let summary = last.summary.clone();
                 self.persist_index();
-                return Ok((last.summary.clone(), false));
+                return Ok((summary, false));
             }
         }
 
@@ -408,15 +409,18 @@ pub fn drop_pin_on_screen(
     let state = app.state::<AppState>();
     let snapshot = {
         let mut pins = state.pins.lock().map_err(|_| "pins lock poisoned")?;
-        if let Some(entry) = pins.items.iter_mut().find(|e| e.summary.id == id) {
+        let found = if let Some(entry) = pins.items.iter_mut().find(|e| e.summary.id == id) {
             entry.summary.screen_x = screen_x;
             entry.summary.screen_y = screen_y;
             entry.summary.pinned_on_screen = true;
-            pins.persist_index();
             Some((entry.summary.clone(), entry.png_bytes.clone(), entry.handle))
         } else {
             None
+        };
+        if found.is_some() {
+            pins.persist_index();
         }
+        found
     }
     .ok_or_else(|| format!("pin #{id} not found"))?;
 
