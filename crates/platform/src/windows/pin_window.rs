@@ -38,7 +38,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SW_SHOWNOACTIVATE, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_DESTROY,
     WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_MOUSEWHEEL, WM_NCDESTROY,
     WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCRBUTTONUP, WM_PAINT, WM_RBUTTONUP, WM_SIZING, WM_TIMER,
-    WMSZ_BOTTOM, WMSZ_BOTTOMLEFT, WMSZ_BOTTOMRIGHT, WMSZ_LEFT, WMSZ_RIGHT, WMSZ_TOP, WMSZ_TOPLEFT,
+    WMSZ_BOTTOM, WMSZ_BOTTOMLEFT, WMSZ_LEFT, WMSZ_TOP, WMSZ_TOPLEFT,
     WMSZ_TOPRIGHT, WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
@@ -150,7 +150,7 @@ unsafe fn apply_scale(hwnd: HWND, state: &mut PinState, next_scale: f32) {
     let _ = GetWindowRect(hwnd, &mut rc);
     let _ = SetWindowPos(
         hwnd,
-        Some(HWND_TOPMOST),
+        HWND_TOPMOST,
         rc.left,
         rc.top,
         total_w,
@@ -299,7 +299,7 @@ unsafe extern "system" fn pin_wnd_proc(
                 emit_geometry(hwnd, state);
                 let _ = SetWindowPos(
                     hwnd,
-                    Some(HWND_TOPMOST),
+                    HWND_TOPMOST,
                     0,
                     0,
                     0,
@@ -313,7 +313,7 @@ unsafe extern "system" fn pin_wnd_proc(
             if wparam.0 == TOPMOST_TIMER_ID && IsWindowVisible(hwnd).as_bool() {
                 let _ = SetWindowPos(
                     hwnd,
-                    Some(HWND_TOPMOST),
+                    HWND_TOPMOST,
                     0,
                     0,
                     0,
@@ -398,7 +398,7 @@ unsafe extern "system" fn pin_wnd_proc(
                         as i32;
                     let _ = SetWindowPos(
                         hwnd,
-                        Some(HWND_TOPMOST),
+                        HWND_TOPMOST,
                         0,
                         0,
                         content_w + FRAME_PAD * 2,
@@ -415,7 +415,7 @@ unsafe extern "system" fn pin_wnd_proc(
                 let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
                 let _ = SetWindowPos(
                     hwnd,
-                    Some(HWND_TOPMOST),
+                    HWND_TOPMOST,
                     0,
                     0,
                     0,
@@ -581,7 +581,7 @@ pub fn spawn_managed_pin(
                     let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
                     let _ = SetWindowPos(
                         hwnd,
-                        Some(HWND_TOPMOST),
+                        HWND_TOPMOST,
                         0,
                         0,
                         0,
