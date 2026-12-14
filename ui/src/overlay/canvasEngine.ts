@@ -182,7 +182,10 @@ export function drawAnnotation(
   offsetY = 0,
   scaleX = 1,
   scaleY = 1,
-  isDraft = false
+  isDraft = false,
+  viewZoom = 1,
+  viewPanX = 0,
+  viewPanY = 0
 ): void {
   const x1 = item.x1 - offsetX;
   const y1 = item.y1 - offsetY;
@@ -191,19 +194,27 @@ export function drawAnnotation(
 
   // Pixelate & Gaussian Blur operate on raw physical ImageData pixels (ignoring canvas transform)
   if (item.tool === 'pixelate') {
-    const r = normalizeRect(x1 * scaleX, y1 * scaleY, x2 * scaleX, y2 * scaleY);
-    applyPixelate(ctx, r.x, r.y, r.w, r.h, Math.max(8, item.strokeWidth * 3 * scaleX));
+    const px1 = (x1 * viewZoom + viewPanX) * scaleX;
+    const py1 = (y1 * viewZoom + viewPanY) * scaleY;
+    const px2 = (x2 * viewZoom + viewPanX) * scaleX;
+    const py2 = (y2 * viewZoom + viewPanY) * scaleY;
+    const r = normalizeRect(px1, py1, px2, py2);
+    applyPixelate(ctx, r.x, r.y, r.w, r.h, Math.max(8, item.strokeWidth * 3 * scaleX * viewZoom));
     if (isDraft) drawDraftFilterFrame(ctx, x1, y1, x2, y2);
     return;
   }
 
   if (item.tool === 'blur') {
-    const r = normalizeRect(x1 * scaleX, y1 * scaleY, x2 * scaleX, y2 * scaleY);
+    const px1 = (x1 * viewZoom + viewPanX) * scaleX;
+    const py1 = (y1 * viewZoom + viewPanY) * scaleY;
+    const px2 = (x2 * viewZoom + viewPanX) * scaleX;
+    const py2 = (y2 * viewZoom + viewPanY) * scaleY;
+    const r = normalizeRect(px1, py1, px2, py2);
     if (isDraft) {
       applyFastDraftBlur(ctx, r.x, r.y, r.w, r.h);
       drawDraftFilterFrame(ctx, x1, y1, x2, y2);
     } else {
-      applyGaussianBlur(ctx, r.x, r.y, r.w, r.h, Math.max(8, item.strokeWidth * 4 * scaleX));
+      applyGaussianBlur(ctx, r.x, r.y, r.w, r.h, Math.max(8, item.strokeWidth * 4 * scaleX * viewZoom));
     }
     return;
   }

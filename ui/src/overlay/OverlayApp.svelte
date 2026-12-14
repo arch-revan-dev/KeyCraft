@@ -22,6 +22,8 @@
     Check,
     X,
     GripHorizontal,
+    ZoomIn,
+    ZoomOut,
   } from 'lucide-svelte';
   import {
     getCaptureImageDataUrl,
@@ -54,6 +56,8 @@
   const HANDLE_RADIUS = 4.5;
   const HANDLE_HIT = 10;
   const MIN_SEL_SIZE = 12;
+  const MIN_ZOOM = 1;
+  const MAX_ZOOM = 8;
 
   const TOOLS: {
     id: AnnotationTool;
@@ -116,6 +120,12 @@
   let spaceHeld = $state(false);
   let cursor = $state({ x: 0, y: 0, visible: false });
 
+  let zoom = $state(1);
+  let panX = $state(0);
+  let panY = $state(0);
+  let panning = $state(false);
+  let panStart = { x: 0, y: 0, panX: 0, panY: 0 };
+
   let textPrompt = $state<{ id: number; x: number; y: number; value: string } | null>(null);
   let textPromptSeq = 0;
   let textInputEl = $state<HTMLTextAreaElement | null>(null);
@@ -152,13 +162,69 @@
     }
   }
 
+  function screenToWorld(sx: number, sy: number): { x: number; y: number } {
+    return {
+      x: (sx - panX) / zoom,
+      y: (sy - panY) / zoom,
+    };
+  }
+
+  function worldToScreen(wx: number, wy: number): { x: number; y: number } {
+    return {
+      x: wx * zoom + panX,
+      y: wy * zoom + panY,
+    };
+  }
+
+  function clampPan(nx: number, ny: number, z: number): { x: number; y: number } {
+    if (z <= 1) return { x: 0, y: 0 };
+    const minX = viewportW - viewportW * z;
+    const minY = viewportH - viewportH * z;
+    return {
+      x: Math.max(minX, Math.min(0, nx)),
+      y: Math.max(minY, Math.min(0, ny)),
+    };
+  }
+
+  function setZoomAt(nextZoom: number, anchorSx: number, anchorSy: number) {
+    const clamped = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.round(nextZoom * 100) / 100));
+    if (clamped === zoom) return;
+    const worldX = (anchorSx - panX) / zoom;
+    const worldY = (anchorSy - panY) / zoom;
+    zoom = clamped;
+    const p = clampPan(anchorSx - worldX * clamped, anchorSy - worldY * clamped, clamped);
+    panX = p.x;
+    panY = p.y;
+    if (textPrompt && textInputEl) {
+      requestAnimationFrame(() => resizeTextArea(textInputEl));
+    }
+    scheduleRedraw();
+  }
+
+  function zoomBy(factor: number, anchorSx?: number, anchorSy?: number) {
+    const ax = anchorSx ?? (cursor.visible ? cursor.x : viewportW / 2);
+    const ay = anchorSy ?? (cursor.visible ? cursor.y : viewportH / 2);
+    setZoomAt(zoom * factor, ax, ay);
+  }
+
+  function resetZoom() {
+    if (zoom === 1 && panX === 0 && panY === 0) return;
+    zoom = 1;
+    panX = 0;
+    panY = 0;
+    if (textPrompt && textInputEl) {
+      requestAnimationFrame(() => resizeTextArea(textInputEl));
+    }
+    scheduleRedraw();
+  }
+
   function resizeTextArea(el: HTMLTextAreaElement | null) {
     if (!el) return;
     el.style.height = 'auto';
     el.style.height = `${Math.max(28, el.scrollHeight)}px`;
     const lines = el.value.split('\n');
     const longest = Math.max(8, ...lines.map((l) => l.length));
-    const fontSize = getTextFontSize(strokeWidth);
+    const fontSize = getTextFontSize(strokeWidth) * zoom;
     const desiredW = Math.min(Math.max(150, longest * fontSize * 0.64 + 28), Math.max(180, viewportW - 40));
     el.style.width = `${Math.round(desiredW)}px`;
   }
@@ -305,6 +371,10 @@
       hoverHandle = null;
       spaceHeld = false;
       draggingText = false;
+      zoom = 1;
+      panX = 0;
+      panY = 0;
+      panning = false;
       stepCounter = 1;
       cursor = { x: 0, y: 0, visible: false };
       if (canvasEl) {
@@ -329,6 +399,10 @@
       hoverHandle = null;
       spaceHeld = false;
       draggingText = false;
+      zoom = 1;
+      panX = 0;
+      panY = 0;
+      panning = false;
       stepCounter = 1;
       cursor = { x: 0, y: 0, visible: false };
       activeColor = m.default_color || '#DC2626';
@@ -453,6 +527,9 @@
     const onResize = () => {
       if (!bgSource) return;
       const { cssW, cssH } = syncCanvasScale();
+      const clamped = clampPan(panX, panY, zoom);
+      panX = clamped.x;
+      panY = clamped.y;
       if (meta && (meta.mode === 'fullscreen' || meta.mode === 'window') && annotations.length === 0) {
         initSelectionForMode(meta, cssW, cssH, scaleX, scaleY);
       }
@@ -461,6 +538,25 @@
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
+      const mod = e.ctrlKey || e.metaKey;
+
+      // Always intercept Ctrl+/-/0 so WebView2 never scales the DOM toolbar
+      if (mod && (e.code === 'Equal' || e.code === 'NumpadAdd')) {
+        e.preventDefault();
+        zoomBy(1.25);
+        return;
+      }
+      if (mod && (e.code === 'Minus' || e.code === 'NumpadSubtract')) {
+        e.preventDefault();
+        zoomBy(1 / 1.25);
+        return;
+      }
+      if (mod && (e.code === 'Digit0' || e.code === 'Numpad0')) {
+        e.preventDefault();
+        resetZoom();
+        return;
+      }
+
       if (textPrompt) {
         if (e.key === 'Escape') {
           e.preventDefault();
@@ -473,8 +569,6 @@
         spaceHeld = true;
         return;
       }
-
-      const mod = e.ctrlKey || e.metaKey;
 
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -520,6 +614,18 @@
       }
 
       if (mod || e.altKey) return;
+
+      if (e.code === 'Equal' || e.code === 'NumpadAdd') {
+        e.preventDefault();
+        zoomBy(1.25);
+        return;
+      }
+
+      if (e.code === 'Minus' || e.code === 'NumpadSubtract') {
+        e.preventDefault();
+        zoomBy(1 / 1.25);
+        return;
+      }
 
       if (e.code === 'BracketLeft') {
         e.preventDefault();
@@ -614,12 +720,12 @@
     };
   }
 
-  function hitTestSelectionHandle(x: number, y: number, s: SelectionBox): ResizeHandle | null {
+  function hitTestSelectionHandle(screenX: number, screenY: number, s: SelectionBox): ResizeHandle | null {
     const handles = getHandleCoords(s);
     const order: Exclude<ResizeHandle, 'move'>[] = ['nw', 'ne', 'se', 'sw', 'n', 'e', 's', 'w'];
     for (const h of order) {
-      const pt = handles[h];
-      if (Math.hypot(x - pt.x, y - pt.y) <= HANDLE_HIT) {
+      const sp = worldToScreen(handles[h].x, handles[h].y);
+      if (Math.hypot(screenX - sp.x, screenY - sp.y) <= HANDLE_HIT) {
         return h;
       }
     }
@@ -648,11 +754,14 @@
   }
 
   const rootCursor = $derived.by(() => {
+    if (panning) return 'grabbing';
+    if (spaceHeld && zoom > 1) return 'grab';
     if (activeResize) return cursorForHandle(activeResize);
     if (phase === 'selecting') return 'crosshair';
-    if (spaceHeld && selection && pointInSelection(cursor.x, cursor.y)) return 'move';
+    const wcur = screenToWorld(cursor.x, cursor.y);
+    if (spaceHeld && selection && pointInSelection(wcur.x, wcur.y)) return 'move';
     if (hoverHandle) return cursorForHandle(hoverHandle);
-    if (selection && pointInSelection(cursor.x, cursor.y)) {
+    if (selection && pointInSelection(wcur.x, wcur.y)) {
       if (activeTool === 'text') return 'text';
       return 'crosshair';
     }
@@ -669,14 +778,17 @@
     const cssW = physW / scaleX;
     const cssH = physH / scaleY;
 
-    // 1. Draw clean desktop capture at 1:1 native physical pixel resolution
+    // 1. Clear & draw desktop capture with camera zoom/pan (pixel-crisp at 100% and >=200%)
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.imageSmoothingEnabled = false;
-    ctx.clearRect(0, 0, physW, physH);
+    ctx.fillStyle = '#121216';
+    ctx.fillRect(0, 0, physW, physH);
+
+    ctx.setTransform(zoom, 0, 0, zoom, panX * scaleX, panY * scaleY);
+    ctx.imageSmoothingEnabled = zoom > 1 && zoom < 2;
     ctx.drawImage(bgSource, 0, 0, physW, physH);
 
-    // 2. Switch to CSS logical coordinates for dim mask & selection chrome
-    ctx.setTransform(scaleX, 0, 0, scaleY, 0, 0);
+    // 2. Switch to world CSS coordinates for dim mask & annotations
+    ctx.setTransform(zoom * scaleX, 0, 0, zoom * scaleY, panX * scaleX, panY * scaleY);
     ctx.imageSmoothingEnabled = true;
 
     ctx.fillStyle = 'rgba(10, 10, 14, 0.50)';
@@ -689,7 +801,7 @@
       ctx.fillRect(0, s.y, s.x, s.h);
       ctx.fillRect(s.x + s.w, s.y, cssW - (s.x + s.w), s.h);
 
-      // Blit pre-baked committed annotations inside selection (60-144fps even with blurs)
+      // Blit pre-baked committed annotations inside selection (60-144fps even with blurs & zoom)
       ctx.save();
       ctx.beginPath();
       ctx.rect(s.x, s.y, s.w, s.h);
@@ -702,36 +814,40 @@
         const sh = Math.min(physH - sy, Math.ceil(s.h * scaleY));
         if (sw > 0 && sh > 0) {
           ctx.save();
-          ctx.setTransform(1, 0, 0, 1, 0, 0);
-          ctx.imageSmoothingEnabled = false;
+          ctx.setTransform(zoom, 0, 0, zoom, panX * scaleX, panY * scaleY);
+          ctx.imageSmoothingEnabled = zoom > 1 && zoom < 2;
           ctx.drawImage(bakedCanvas, sx, sy, sw, sh, sx, sy, sw, sh);
           ctx.restore();
         }
       }
 
       if (draftItem) {
-        drawAnnotation(ctx, draftItem, 0, 0, scaleX, scaleY, true);
+        drawAnnotation(ctx, draftItem, 0, 0, scaleX, scaleY, true, zoom, panX, panY);
       }
       ctx.restore();
 
-      // Subtle dark outer halo + crisp blue selection border
+      // 3. Draw crisp 1.5px selection border & 8 handles in screen space so chrome never scales huge
+      const topLeft = worldToScreen(s.x, s.y);
+      const swScreen = s.w * zoom;
+      const shScreen = s.h * zoom;
+
+      ctx.setTransform(scaleX, 0, 0, scaleY, 0, 0);
       ctx.strokeStyle = 'rgba(0, 0, 0, 0.45)';
       ctx.lineWidth = 2.5;
-      ctx.strokeRect(s.x + 0.5, s.y + 0.5, Math.max(0, s.w - 1), Math.max(0, s.h - 1));
+      ctx.strokeRect(topLeft.x + 0.5, topLeft.y + 0.5, Math.max(0, swScreen - 1), Math.max(0, shScreen - 1));
 
       ctx.strokeStyle = '#4F8BFF';
       ctx.lineWidth = 1.5;
-      ctx.strokeRect(s.x + 0.5, s.y + 0.5, Math.max(0, s.w - 1), Math.max(0, s.h - 1));
+      ctx.strokeRect(topLeft.x + 0.5, topLeft.y + 0.5, Math.max(0, swScreen - 1), Math.max(0, shScreen - 1));
 
-      // Draw 8 crisp resize handles when in annotating phase (hidden while actively drawing)
-      if (phase === 'annotating' && !draftItem && s.w >= 24 && s.h >= 24) {
+      if (phase === 'annotating' && !draftItem && swScreen >= 24 && shScreen >= 24) {
         const handles = getHandleCoords(s);
         ctx.save();
         for (const key of Object.keys(handles) as Exclude<ResizeHandle, 'move'>[]) {
-          const pt = handles[key];
+          const sp = worldToScreen(handles[key].x, handles[key].y);
           const isHot = hoverHandle === key || activeResize === key;
           ctx.beginPath();
-          ctx.arc(pt.x, pt.y, isHot ? HANDLE_RADIUS + 1.2 : HANDLE_RADIUS, 0, Math.PI * 2);
+          ctx.arc(sp.x, sp.y, isHot ? HANDLE_RADIUS + 1.2 : HANDLE_RADIUS, 0, Math.PI * 2);
           ctx.fillStyle = isHot ? '#4F8BFF' : '#FFFFFF';
           ctx.shadowColor = 'rgba(0, 0, 0, 0.35)';
           ctx.shadowBlur = 3;
@@ -755,10 +871,11 @@
     const lctx = loupeEl.getContext('2d');
     if (!lctx) return;
     const size = 104;
-    const zoom = 6;
-    const sample = Math.floor(size / zoom);
-    const sx = Math.round(cursor.x * scaleX - sample / 2);
-    const sy = Math.round(cursor.y * scaleY - sample / 2);
+    const zoomFactor = 6;
+    const sample = Math.floor(size / zoomFactor);
+    const wcur = screenToWorld(cursor.x, cursor.y);
+    const sx = Math.round(wcur.x * scaleX - sample / 2);
+    const sy = Math.round(wcur.y * scaleY - sample / 2);
 
     lctx.imageSmoothingEnabled = false;
     lctx.clearRect(0, 0, size, size);
@@ -787,12 +904,30 @@
     commitTextPrompt();
     activeResize = 'move';
     resizeOriginSel = { ...selection };
-    resizeStart = { x: e.clientX, y: e.clientY };
+    resizeStart = screenToWorld(e.clientX, e.clientY);
     rootEl?.setPointerCapture(e.pointerId);
   }
 
   function onPointerDown(e: PointerEvent) {
+    // Middle-click or right-click drag pans smoothly when zoomed in
+    if ((e.button === 1 || e.button === 2) && zoom > 1) {
+      e.preventDefault();
+      panning = true;
+      panStart = { x: e.clientX, y: e.clientY, panX, panY };
+      rootEl?.setPointerCapture(e.pointerId);
+      return;
+    }
+
     if (e.button !== 0) return;
+
+    // Space + left drag pans canvas when zoomed in
+    if (spaceHeld && zoom > 1) {
+      e.preventDefault();
+      panning = true;
+      panStart = { x: e.clientX, y: e.clientY, panX, panY };
+      rootEl?.setPointerCapture(e.pointerId);
+      return;
+    }
 
     // If text prompt is open, clicking outside commits it cleanly and stops (no accidental stray stroke)
     if (textPrompt) {
@@ -801,8 +936,9 @@
       return;
     }
 
-    const x = e.clientX;
-    const y = e.clientY;
+    const wpt = screenToWorld(e.clientX, e.clientY);
+    const x = Math.max(0, Math.min(viewportW, wpt.x));
+    const y = Math.max(0, Math.min(viewportH, wpt.y));
 
     if (phase === 'selecting') {
       e.preventDefault();
@@ -816,8 +952,8 @@
 
     if (!selection) return;
 
-    // 1. Check 8 resize handles first
-    const handle = hitTestSelectionHandle(x, y, selection);
+    // 1. Check 8 resize handles first (hit-tested in screen space for consistent grab feel at any zoom)
+    const handle = hitTestSelectionHandle(e.clientX, e.clientY, selection);
     if (handle) {
       e.preventDefault();
       activeResize = handle;
@@ -828,7 +964,7 @@
       return;
     }
 
-    // 2. Space + drag inside selection moves the selection frame
+    // 2. Space + drag inside selection moves the selection frame (at 100% zoom)
     if (spaceHeld && pointInSelection(x, y)) {
       beginMoveSelection(e);
       return;
@@ -862,9 +998,9 @@
     // 4. Text tool: preventDefault is CRITICAL so browser doesn't steal focus away from newly mounted textarea!
     if (activeTool === 'text') {
       e.preventDefault();
-      const minY = selection.y + selection.h > 70 ? Math.max(32, selection.y + 4) : selection.y + 4;
-      const clampedX = Math.max(selection.x + 4, Math.min(viewportW - 180, x));
-      const clampedY = Math.max(minY, Math.min(viewportH - 56, y));
+      const minY = selection.y + selection.h > 70 ? Math.max(32 / zoom, selection.y + 4 / zoom) : selection.y + 4 / zoom;
+      const clampedX = Math.max(selection.x + 2, Math.min(viewportW - 80 / zoom, x));
+      const clampedY = Math.max(minY, Math.min(viewportH - 36 / zoom, y));
       textPrompt = { id: ++textPromptSeq, x: clampedX, y: clampedY, value: '' };
       return;
     }
@@ -887,11 +1023,11 @@
     scheduleRedraw();
   }
 
-  function applyResizeDelta(cx: number, cy: number) {
+  function applyResizeDelta(wx: number, wy: number) {
     if (!activeResize || !resizeOriginSel) return;
     const orig = resizeOriginSel;
-    const dx = cx - resizeStart.x;
-    const dy = cy - resizeStart.y;
+    const dx = wx - resizeStart.x;
+    const dy = wy - resizeStart.y;
 
     if (activeResize === 'move') {
       const nx = Math.max(0, Math.min(viewportW - orig.w, orig.x + dx));
@@ -914,15 +1050,27 @@
   }
 
   function onPointerMove(e: PointerEvent) {
-    const x = e.clientX;
-    const y = e.clientY;
-    cursor = { x, y, visible: true };
+    const sx = e.clientX;
+    const sy = e.clientY;
+    cursor = { x: sx, y: sy, visible: true };
+
+    if (panning) {
+      const p = clampPan(panStart.panX + (sx - panStart.x), panStart.panY + (sy - panStart.y), zoom);
+      panX = p.x;
+      panY = p.y;
+      scheduleRedraw();
+      return;
+    }
+
+    const wpt = screenToWorld(sx, sy);
+    const x = Math.max(0, Math.min(viewportW, wpt.x));
+    const y = Math.max(0, Math.min(viewportH, wpt.y));
 
     if (draggingText && textPrompt) {
       textPrompt = {
         ...textPrompt,
-        x: Math.max(4, Math.min(viewportW - 140, x - textDragOffset.x)),
-        y: Math.max(24, Math.min(viewportH - 44, y - textDragOffset.y)),
+        x: Math.max(2, Math.min(viewportW - 60 / zoom, x - textDragOffset.x)),
+        y: Math.max(2, Math.min(viewportH - 28 / zoom, y - textDragOffset.y)),
       };
       return;
     }
@@ -942,7 +1090,7 @@
     if (draftItem) {
       if (draftItem.points) {
         const last = draftItem.points[draftItem.points.length - 1];
-        if (!last || Math.hypot(x - last.x, y - last.y) >= 1.5) {
+        if (!last || Math.hypot(x - last.x, y - last.y) >= 1.5 / zoom) {
           draftItem.points.push({ x, y });
           draftItem.x2 = x;
           draftItem.y2 = y;
@@ -958,7 +1106,7 @@
     }
 
     if (phase === 'annotating' && selection && !textPrompt) {
-      const nextHover = hitTestSelectionHandle(x, y, selection);
+      const nextHover = hitTestSelectionHandle(sx, sy, selection);
       if (nextHover !== hoverHandle) {
         hoverHandle = nextHover;
         scheduleRedraw();
@@ -973,6 +1121,11 @@
       rootEl.releasePointerCapture(e.pointerId);
     }
 
+    if (panning) {
+      panning = false;
+      return;
+    }
+
     if (draggingText) {
       draggingText = false;
       textInputEl?.focus();
@@ -981,7 +1134,7 @@
 
     if (draggingSelection) {
       draggingSelection = false;
-      if (selection && selection.w >= MIN_SEL_SIZE && selection.h >= MIN_SEL_SIZE) {
+      if (selection && selection.w >= MIN_SEL_SIZE / zoom && selection.h >= MIN_SEL_SIZE / zoom) {
         phase = 'annotating';
       } else {
         selection = null;
@@ -1003,7 +1156,7 @@
       const isFreehand = item.tool === 'pen' || item.tool === 'highlighter';
       const dist = Math.hypot(item.x2 - item.x1, item.y2 - item.y1);
       // Allow single-click dots for pen, discard accidental micro-clicks on geometric/blur tools
-      const shouldCommit = item.tool === 'pen' || (isFreehand ? (item.points?.length ?? 0) >= 2 : dist >= 3);
+      const shouldCommit = item.tool === 'pen' || (isFreehand ? (item.points?.length ?? 0) >= 2 : dist >= 3 / zoom);
       if (shouldCommit) {
         annotations = [...annotations, item];
         redoStack = [];
@@ -1014,9 +1167,19 @@
   }
 
   function onWheel(e: WheelEvent) {
-    if (phase !== 'annotating') return;
     e.preventDefault();
-    stepStrokeWidth(e.deltaY < 0 ? 1 : -1);
+    if (e.shiftKey && phase === 'annotating') {
+      stepStrokeWidth(e.deltaY < 0 ? 1 : -1);
+      return;
+    }
+    // Smooth touchpad pinch-to-zoom (ctrlKey + small deltaY) or crisp mouse wheel steps
+    const factor =
+      e.ctrlKey && Math.abs(e.deltaY) < 40
+        ? Math.exp(-e.deltaY * 0.012)
+        : e.deltaY < 0
+          ? 1.2
+          : 1 / 1.2;
+    zoomBy(factor, e.clientX, e.clientY);
   }
 
   function commitTextPrompt() {
@@ -1114,36 +1277,42 @@
 
   const dimPillPos = $derived.by(() => {
     if (!selection) return { left: 8, top: 8 };
-    const aboveFits = selection.y >= 34;
-    const left = Math.max(8, Math.min(viewportW - 120, aboveFits ? selection.x : selection.x + 10));
-    const top = aboveFits ? selection.y - 28 : selection.y + 10;
+    const tl = worldToScreen(selection.x, selection.y);
+    const aboveFits = tl.y >= 34;
+    const left = Math.max(8, Math.min(viewportW - 120, aboveFits ? tl.x : tl.x + 10));
+    const top = Math.max(8, Math.min(viewportH - 32, aboveFits ? tl.y - 28 : tl.y + 10));
     return { left, top };
   });
 
   const toolbarPos = $derived.by(() => {
     if (!selection) return { left: 12, top: 12 };
+    const tl = worldToScreen(selection.x, selection.y);
+    const selW = selection.w * zoom;
+    const selH = selection.h * zoom;
     const barW = Math.min(Math.max(toolbarWidth, 680), viewportW - 16);
     const barH = Math.max(toolbarHeight, 40);
-    const idealLeft = selection.x + (selection.w - barW) / 2;
+    const idealLeft = tl.x + (selW - barW) / 2;
     const left = Math.max(8, Math.min(viewportW - barW - 8, idealLeft));
 
-    const below = selection.y + selection.h + 12;
-    if (below + barH <= viewportH - 8) {
+    const below = tl.y + selH + 12;
+    if (below + barH <= viewportH - 8 && below >= 46) {
       return { left, top: below };
     }
 
-    const above = selection.y - barH - 12;
-    if (above >= 8) {
+    const above = tl.y - barH - 12;
+    if (above >= 8 && above + barH <= viewportH - 8) {
       return { left, top: above };
     }
 
-    // Full-height selection: dock neatly inside bottom-center so it never collides with top-left dim pill
-    const insideBottom = Math.max(46, Math.min(viewportH - barH - 14, selection.y + selection.h - barH - 14));
+    // Full-height or zoomed selection: dock neatly inside bottom-center
+    const insideBottom = Math.max(46, Math.min(viewportH - barH - 14, tl.y + selH - barH - 14));
     return { left, top: insideBottom };
   });
 
   const activeTextFontSize = $derived(getTextFontSize(strokeWidth));
   const isDrawingOrResizing = $derived(draftItem !== null || activeResize !== null);
+  const worldCursor = $derived(screenToWorld(cursor.x, cursor.y));
+  const zoomPercent = $derived(Math.round(zoom * 100));
 </script>
 
 <div
@@ -1156,12 +1325,16 @@
   onpointermove={onPointerMove}
   onpointerup={onPointerUp}
   onwheel={onWheel}
+  oncontextmenu={(e) => e.preventDefault()}
 >
   <canvas bind:this={canvasEl} class="stage"></canvas>
 
   {#if phase === 'selecting' && !draggingSelection}
     <div class="hint-pill">
       <span>Выделите область мышью</span>
+      <span class="hint-sep"></span>
+      <kbd>Колёсико</kbd>
+      <span>зум</span>
       <span class="hint-sep"></span>
       <kbd>Ctrl+A</kbd>
       <span>весь экран</span>
@@ -1170,6 +1343,46 @@
       <span>закрыть</span>
     </div>
   {/if}
+
+  <div
+    class="zoom-pill"
+    class:faded={isDrawingOrResizing || draggingSelection}
+    role="toolbar"
+    aria-label="Масштаб"
+    tabindex="-1"
+    onpointerdown={(e) => {
+      e.preventDefault();
+      e.stopPropagation();
+    }}
+  >
+    <button
+      type="button"
+      class="zoom-btn"
+      title="Отдалить (− или колёсико вниз)"
+      disabled={zoom <= MIN_ZOOM}
+      onclick={() => zoomBy(1 / 1.25, viewportW / 2, viewportH / 2)}
+    >
+      <ZoomOut size={14} strokeWidth={1.6} />
+    </button>
+    <button
+      type="button"
+      class="zoom-pct mono tabular"
+      class:zoomed={zoom > 1}
+      title={zoom > 1 ? 'Сбросить масштаб до 100% (Ctrl+0) · ПКМ / СКМ / Space — перемещение' : 'Масштаб 100% · Колёсико мыши или + / − для зума'}
+      onclick={resetZoom}
+    >
+      {zoomPercent}%
+    </button>
+    <button
+      type="button"
+      class="zoom-btn"
+      title="Приблизить (+ или колёсико вверх)"
+      disabled={zoom >= MAX_ZOOM}
+      onclick={() => zoomBy(1.25, viewportW / 2, viewportH / 2)}
+    >
+      <ZoomIn size={14} strokeWidth={1.6} />
+    </button>
+  </div>
 
   {#if selection && selection.w > 4 && selection.h > 4}
     <div
@@ -1192,19 +1405,21 @@
     >
       <canvas bind:this={loupeEl} width={104} height={104}></canvas>
       <div class="loupe-coords mono tabular">
-        {Math.round(cursor.x * scaleX)}, {Math.round(cursor.y * scaleY)}
+        {Math.round(worldCursor.x * scaleX)}, {Math.round(worldCursor.y * scaleY)}
       </div>
     </div>
   {/if}
 
   {#if textPrompt}
     {@const isDark = activeColor.toUpperCase() === '#18181B'}
+    {@const tPos = worldToScreen(textPrompt.x, textPrompt.y)}
+    {@const scaledFont = activeTextFontSize * zoom}
     <div
       class="inline-text-box"
       role="dialog"
       tabindex="-1"
       aria-label="Ввод текста аннотации"
-      style={`left:${textPrompt.x - 7}px;top:${Math.max(4, textPrompt.y - 29)}px`}
+      style={`left:${tPos.x - 7}px;top:${Math.max(4, tPos.y - 29)}px`}
       onpointerdown={(e) => e.stopPropagation()}
     >
       <div
@@ -1214,8 +1429,9 @@
           e.preventDefault();
           e.stopPropagation();
           if (!textPrompt) return;
+          const wpt = screenToWorld(e.clientX, e.clientY);
           draggingText = true;
-          textDragOffset = { x: e.clientX - textPrompt.x, y: e.clientY - textPrompt.y };
+          textDragOffset = { x: wpt.x - textPrompt.x, y: wpt.y - textPrompt.y };
           rootEl?.setPointerCapture(e.pointerId);
         }}
       >
@@ -1253,7 +1469,7 @@
         rows={1}
         class="inline-text-input"
         class:light-backing={isDark}
-        style={`color:${activeColor};font-size:${activeTextFontSize}px;line-height:${Math.round(activeTextFontSize * 1.28)}px`}
+        style={`color:${activeColor};font-size:${scaledFont}px;line-height:${Math.round(activeTextFontSize * 1.28) * zoom}px`}
         bind:value={textPrompt.value}
         placeholder="Введите текст…"
         oninput={(e) => resizeTextArea(e.currentTarget)}
@@ -1324,13 +1540,13 @@
 
       <span class="divider"></span>
 
-      <div class="tool-group widths" title="Толщина / размер текста (колёсико мыши или [ ])">
+      <div class="tool-group widths" title="Толщина / размер текста (Shift + колёсико или [ ])">
         {#each STROKE_WIDTHS as w}
           <button
             type="button"
             class="tool-btn width-btn"
             class:active={strokeWidth === w}
-            title={`Размер ${w}px (колёсико мыши или [ ])`}
+            title={`Размер ${w}px (Shift + колёсико или [ ])`}
             onclick={() => {
               strokeWidth = w;
               if (textPrompt && textInputEl) {
@@ -1436,6 +1652,74 @@
     height: 3px;
     border-radius: 999px;
     background: rgba(255, 255, 255, 0.32);
+  }
+
+  .zoom-pill {
+    position: fixed;
+    top: 14px;
+    right: 14px;
+    z-index: 25;
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 3px 4px;
+    border-radius: 8px;
+    background: rgba(22, 22, 27, 0.9);
+    backdrop-filter: blur(12px);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.36);
+    cursor: default;
+    transition: opacity 120ms ease;
+  }
+
+  .zoom-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: none;
+    border-radius: 5px;
+    background: transparent;
+    color: #d4d4d8;
+    cursor: pointer;
+    transition: background-color 110ms ease, color 110ms ease;
+  }
+
+  .zoom-btn:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.12);
+    color: #ffffff;
+  }
+
+  .zoom-btn:disabled {
+    opacity: 0.32;
+    cursor: not-allowed;
+  }
+
+  .zoom-pct {
+    height: 24px;
+    min-width: 44px;
+    padding: 0 6px;
+    border: 1px solid transparent;
+    border-radius: 5px;
+    background: transparent;
+    color: #e4e4e7;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background-color 110ms ease, color 110ms ease, border-color 110ms ease;
+  }
+
+  .zoom-pct:hover {
+    background: rgba(255, 255, 255, 0.1);
+    color: #ffffff;
+  }
+
+  .zoom-pct.zoomed {
+    background: rgba(59, 130, 246, 0.22);
+    border-color: rgba(96, 165, 250, 0.35);
+    color: #60a5fa;
   }
 
   .dim-pill {
