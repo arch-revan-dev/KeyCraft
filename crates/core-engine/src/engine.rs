@@ -20,6 +20,7 @@ use crate::typo::fix_typo;
 
 const MAX_PENDING_PREFIX_TOKENS: usize = 4;
 const MAX_PENDING_PREFIX_CHARS: usize = 24;
+const DOUBLE_SPACE_PERIOD_WINDOW_MS: u128 = 1_500;
 
 struct PendingPrefixToken {
     text: String,
@@ -116,6 +117,9 @@ pub struct KeyCraftEngine {
     /// Ephemeral RAM-only queue of immediately preceding unconverted tokens on the same line
     /// (e.g. `F`, `r`, `Z`, `d`) eligible for retroactive conversion when the next word switches layout.
     pending_prefix: Vec<PendingPrefixToken>,
+    /// Timestamp of the single trailing space just committed after a non-empty token,
+    /// armed for fast double-space → `. ` conversion.
+    last_single_space_at: Option<Instant>,
 }
 
 impl KeyCraftEngine {
@@ -138,6 +142,7 @@ impl KeyCraftEngine {
             backspace_undo_stage: BackspaceUndoStage::Idle,
             skip_next_auto_for_word: None,
             pending_prefix: Vec::with_capacity(MAX_PENDING_PREFIX_TOKENS),
+            last_single_space_at: None,
         }
     }
 
@@ -211,6 +216,7 @@ impl KeyCraftEngine {
         self.just_replaced_last_word = false;
         self.backspace_undo_stage = BackspaceUndoStage::Idle;
         self.skip_next_auto_for_word = None;
+        self.last_single_space_at = None;
     }
 
     /// Reset transient word/undo context after mid-sentence editing (mouse click, arrows,
@@ -222,6 +228,7 @@ impl KeyCraftEngine {
         self.just_replaced_last_word = false;
         self.backspace_undo_stage = BackspaceUndoStage::Idle;
         self.skip_next_auto_for_word = None;
+        self.last_single_space_at = None;
     }
 
     /// Convert arbitrary selected text manually (preserving words/punctuation).
@@ -245,6 +252,7 @@ impl KeyCraftEngine {
             self.buffer.clear_all();
             self.history.clear_last();
             self.clear_pending_prefix();
+            self.last_single_space_at = None;
             return EngineAction::NoOp;
         }
 
@@ -263,6 +271,7 @@ impl KeyCraftEngine {
         if disable_all {
             self.buffer.clear_all();
             self.clear_pending_prefix();
+            self.last_single_space_at = None;
             return EngineAction::NoOp;
         }
 
@@ -280,6 +289,7 @@ impl KeyCraftEngine {
                 self.clear_pending_prefix();
                 self.backspace_undo_stage = BackspaceUndoStage::Idle;
                 self.skip_next_auto_for_word = None;
+                self.last_single_space_at = None;
                 self.handle_undo(started)
             }
             EngineInput::SwapLastSymbol { layout } => {
@@ -287,24 +297,28 @@ impl KeyCraftEngine {
                 self.clear_pending_prefix();
                 self.backspace_undo_stage = BackspaceUndoStage::Idle;
                 self.skip_next_auto_for_word = None;
+                self.last_single_space_at = None;
                 self.handle_symbol_swap(layout, started)
             }
             EngineInput::ManualConvertLastWord => {
                 self.clear_pending_prefix();
                 self.backspace_undo_stage = BackspaceUndoStage::Idle;
                 self.skip_next_auto_for_word = None;
+                self.last_single_space_at = None;
                 self.handle_manual_convert_last_word(started)
             }
             EngineInput::ManualCycleCaseLastWord => {
                 self.clear_pending_prefix();
                 self.backspace_undo_stage = BackspaceUndoStage::Idle;
                 self.skip_next_auto_for_word = None;
+                self.last_single_space_at = None;
                 self.handle_manual_cycle_case(started)
             }
             EngineInput::Char { ch, layout } => {
                 self.current_layout = layout;
                 self.just_replaced_last_word = false;
                 self.backspace_undo_stage = BackspaceUndoStage::Idle;
+                self.last_single_space_at = None;
                 if !is_trailing_punctuation(ch) {
                     self.skip_next_auto_for_word = None;
                 }
@@ -413,6 +427,7 @@ impl KeyCraftEngine {
             }
             EngineInput::Enter { layout } => {
                 self.current_layout = layout;
+                self.last_single_space_at = None;
                 let line_snapshot = self.buffer.current_line().to_string();
 
                 // 1. Smart list continuation / exit on Enter (takes priority when line is a list item and word is empty or normal).
@@ -487,11 +502,54 @@ impl KeyCraftEngine {
         let skip_word = self.skip_next_auto_for_word.take();
 
         if word.is_empty() {
+            let prev_space_at = self.last_single_space_at.take();
             if delimiter != ' ' {
                 self.clear_pending_prefix();
+                return EngineAction::NoOp;
             }
+
+            // Fast double-space after a word -> `. ` (e.g. `привет  ` -> `привет. `)
+            if allow_lists
+                && self.config.lists_case.double_space_period
+                && prev_space_at.is_some_and(|t| {
+                    started.saturating_duration_since(t).as_millis()
+                        <= DOUBLE_SPACE_PERIOD_WINDOW_MS
+                })
+            {
+                let eligible = self
+                    .buffer
+                    .current_line()
+                    .strip_suffix("  ")
+                    .is_some_and(is_double_space_period_eligible);
+                if eligible {
+                    self.buffer.replace_line_suffix(2, ". ");
+                    self.clear_pending_prefix();
+                    self.buffer
+                        .set_sentence_start(self.config.lists_case.auto_capitalize_sentences);
+                    self.just_replaced_last_word = false;
+                    self.history.record(UndoRecord {
+                        original_word: " ".to_string(),
+                        replaced_word: ".".to_string(),
+                        trailing_delimiter: Some(' '),
+                        restore_layout: None,
+                        kind: CorrectionKind::DoubleSpacePeriod,
+                    });
+                    return EngineAction::ReplaceText {
+                        backspace_count: 2,
+                        text: ". ".to_string(),
+                        switch_layout: None,
+                        reason: "двойной пробел → точка".to_string(),
+                        elapsed_us: started.elapsed().as_micros() as u64,
+                        auto_learned_word: None,
+                        prefix_skip_chars: 0,
+                    };
+                }
+            }
+
             return EngineAction::NoOp;
         }
+
+        self.last_single_space_at = if delimiter == ' ' { Some(started) } else { None };
 
         let was_sentence_start = self.buffer.is_sentence_start();
         let should_capitalize_here = was_sentence_start
@@ -770,6 +828,7 @@ impl KeyCraftEngine {
     }
 
     fn handle_backspace(&mut self, started: Instant) -> EngineAction {
+        self.last_single_space_at = None;
         let crossed_word_boundary = self.buffer.current_word().is_empty();
         let line_was_non_empty = !self.buffer.current_line().is_empty();
         self.buffer.pop_char();
@@ -880,7 +939,11 @@ impl KeyCraftEngine {
         let prefix_skip = common_prefix_chars(&rec.replaced_word, &rec.original_word);
 
         self.buffer.replace_line_suffix(erase, &restored);
-        self.buffer.update_last_completed_word(&rec.original_word);
+        if rec.kind == CorrectionKind::DoubleSpacePeriod {
+            self.buffer.set_sentence_start(false);
+        } else {
+            self.buffer.update_last_completed_word(&rec.original_word);
+        }
         self.just_replaced_last_word = false;
 
         EngineAction::ReplaceText {
@@ -1065,4 +1128,30 @@ fn is_delimiter_trim_punctuation_token(word: &str) -> bool {
                 .chars()
                 .skip(1)
                 .all(|c| matches!(c, ',' | '.' | '!' | '?' | ';' | ':')))
+}
+
+/// Checks whether the text immediately preceding `"  "` should receive a period (`". "`)
+/// on a fast double-space tap (protects indentation, punctuation, emoticons, and list markers).
+fn is_double_space_period_eligible(prefix: &str) -> bool {
+    let Some(prev_ch) = prefix.chars().last() else {
+        return false;
+    };
+    if prev_ch.is_alphanumeric() || matches!(prev_ch, '%' | '₽' | '$' | '€') {
+        return true;
+    }
+    if prev_ch == ')' {
+        let token = prefix.split_whitespace().last().unwrap_or("");
+        if token.starts_with('(') {
+            return token.chars().any(char::is_alphanumeric);
+        }
+        // Protect numbered/lettered list markers (`1)`, `12)`, `a)`) and emoticons (`:)`, `))`),
+        // while allowing multi-word parenthetical endings like `(привет мир)`.
+        return token.chars().any(char::is_alphabetic)
+            && (token.chars().count() > 2 || prefix.contains('('));
+    }
+    if matches!(prev_ch, ']' | '»' | '"' | '\'' | '”' | '’') {
+        let token = prefix.split_whitespace().last().unwrap_or("");
+        return token.chars().any(char::is_alphanumeric);
+    }
+    false
 }

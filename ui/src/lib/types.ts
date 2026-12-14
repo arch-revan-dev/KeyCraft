@@ -24,6 +24,7 @@ export interface ListsCaseConfig {
   auto_capitalize_sentences: boolean;
   always_capitalize_first: boolean;
   remove_space_before_punctuation: boolean;
+  double_space_period: boolean;
   smart_lists: boolean;
 }
 

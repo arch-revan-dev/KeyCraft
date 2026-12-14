@@ -35,6 +35,7 @@ export function createDefaultConfig(): KeyCraftConfig {
       auto_capitalize_sentences: true,
       always_capitalize_first: false,
       remove_space_before_punctuation: true,
+      double_space_period: true,
       smart_lists: true,
     },
     snippets: [
@@ -140,7 +141,7 @@ export async function getRuntimeStatus(): Promise<RuntimeStatus> {
       autostart: browserPreviewConfig.system.autostart,
       os_snipping_prtsc_enabled: false,
       elevated_mismatch: false,
-      version: '0.1.23',
+      version: '0.1.24',
       config_path: 'C:\\Users\\user\\AppData\\Roaming\\KeyCraft\\config\\config.json',
       default_screenshots_dir: 'C:\\Users\\user\\Pictures\\KeyCraft',
     };
@@ -156,7 +157,7 @@ export async function relaunchElevated(): Promise<void> {
 export async function getUpdateStatus(): Promise<UpdateInfo> {
   if (!isTauriRuntime()) {
     return {
-      current_version: '0.1.23',
+      current_version: '0.1.24',
       latest_version: null,
       update_available: false,
       release_url: null,
@@ -175,8 +176,8 @@ export async function getUpdateStatus(): Promise<UpdateInfo> {
 export async function checkForUpdate(): Promise<UpdateInfo> {
   if (!isTauriRuntime()) {
     return {
-      current_version: '0.1.23',
-      latest_version: '0.1.23',
+      current_version: '0.1.24',
+      latest_version: '0.1.24',
       update_available: false,
       release_url: 'https://github.com/arch-revan-dev/KeyCraft/releases',
       download_url: null,

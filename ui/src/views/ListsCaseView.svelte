@@ -65,6 +65,17 @@
         onchange={(v) => patch((c) => (c.lists_case.remove_space_before_punctuation = v))}
       />
     </SettingRow>
+
+    <SettingRow
+      title="Двойной пробел — точка"
+      description="Быстрое двойное нажатие пробела после слова ставит точку и пробел («  » → «. ») и начинает новое предложение с заглавной"
+    >
+      <Toggle
+        checked={config.lists_case.double_space_period}
+        ariaLabel="Двойной пробел — точка"
+        onchange={(v) => patch((c) => (c.lists_case.double_space_period = v))}
+      />
+    </SettingRow>
   </SettingGroup>
 
   <SettingGroup title="Умные списки">

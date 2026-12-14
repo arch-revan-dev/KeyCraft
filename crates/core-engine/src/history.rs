@@ -13,6 +13,7 @@ pub enum CorrectionKind {
     Snippet,
     AutoCapitalize,
     PunctuationSpacing,
+    DoubleSpacePeriod,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

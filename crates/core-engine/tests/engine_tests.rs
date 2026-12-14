@@ -1218,12 +1218,14 @@ fn t90_remove_space_before_punctuation_ru_and_en() {
         }
     }
 
-    // Multiple spaces before `,` -> all removed in one shot
-    eng.reset_buffer();
-    assert_eq!(type_word_and_space(&mut eng, "привет", Language::Ru), EngineAction::NoOp);
-    assert_eq!(eng.process(EngineInput::Space { layout: Language::Ru }, &app), EngineAction::NoOp);
-    assert_eq!(eng.process(EngineInput::Space { layout: Language::Ru }, &app), EngineAction::NoOp);
-    match eng.process(EngineInput::Char { ch: ',', layout: Language::Ru }, &app) {
+    // Multiple spaces before `,` -> all removed in one shot (with double_space_period off)
+    let mut cfg_multi = KeyCraftConfig::default();
+    cfg_multi.lists_case.double_space_period = false;
+    let mut eng_multi = KeyCraftEngine::new(cfg_multi);
+    assert_eq!(type_word_and_space(&mut eng_multi, "привет", Language::Ru), EngineAction::NoOp);
+    assert_eq!(eng_multi.process(EngineInput::Space { layout: Language::Ru }, &app), EngineAction::NoOp);
+    assert_eq!(eng_multi.process(EngineInput::Space { layout: Language::Ru }, &app), EngineAction::NoOp);
+    match eng_multi.process(EngineInput::Char { ch: ',', layout: Language::Ru }, &app) {
         EngineAction::ReplaceText { backspace_count, text, .. } => {
             assert_eq!(backspace_count, 4);
             assert_eq!(text, ",");
@@ -1461,4 +1463,121 @@ fn t94_minimal_replace_slice_skips_unchanged_prefix() {
         }
         other => panic!("expected layout switch ReplaceText, got {other:?}"),
     }
+}
+
+#[test]
+fn t95_double_space_period_core_and_auto_cap() {
+    let mut eng = KeyCraftEngine::new(KeyCraftConfig::default());
+    let app = default_app();
+
+    // RU word + Space + Space -> `. ` (erasing both spaces) and next word auto-capitalizes
+    assert_eq!(type_word_and_space(&mut eng, "привет", Language::Ru), EngineAction::NoOp);
+    match eng.process(EngineInput::Space { layout: Language::Ru }, &app) {
+        EngineAction::ReplaceText { backspace_count, text, .. } => {
+            assert_eq!(backspace_count, 2);
+            assert_eq!(text, ". ");
+        }
+        other => panic!("expected double-space period, got {other:?}"),
+    }
+    // 3rd consecutive Space must NOT insert a second period
+    assert_eq!(eng.process(EngineInput::Space { layout: Language::Ru }, &app), EngineAction::NoOp);
+    // Next sentence starts capitalized automatically
+    assert_replaced(type_word_and_space(&mut eng, "как", Language::Ru), "Как ");
+
+    // EN word + Space + Space -> `. `
+    eng.reset_buffer();
+    assert_eq!(type_word_and_space(&mut eng, "hello", Language::En), EngineAction::NoOp);
+    assert_replaced(eng.process(EngineInput::Space { layout: Language::En }, &app), ". ");
+    assert_replaced(type_word_and_space(&mut eng, "world", Language::En), "World ");
+
+    // Works seamlessly right after auto layout switch (`ghbdtn  ` -> `привет. `) and typo fix (`привте  ` -> `привет. `)
+    eng.reset_buffer();
+    assert_replaced(type_word_and_space(&mut eng, "ghbdtn", Language::En), "привет ");
+    assert_replaced(eng.process(EngineInput::Space { layout: Language::Ru }, &app), ". ");
+
+    eng.reset_buffer();
+    assert_replaced(type_word_and_space(&mut eng, "привте", Language::Ru), "привет ");
+    assert_replaced(eng.process(EngineInput::Space { layout: Language::Ru }, &app), ". ");
+
+    // Closing quotes, parens, percent, and currency snippets are also eligible
+    for (sample, layout) in [
+        ("(привет)", Language::Ru),
+        ("«мир»", Language::Ru),
+        ("100%", Language::En),
+        ("р-", Language::Ru),
+    ] {
+        eng.reset_buffer();
+        let _ = type_word_and_space(&mut eng, sample, layout);
+        assert_replaced(eng.process(EngineInput::Space { layout }, &app), ". ");
+    }
+}
+
+#[test]
+fn t96_double_space_period_guards_undo_and_toggle() {
+    let mut eng = KeyCraftEngine::new(KeyCraftConfig::default());
+    let app = default_app();
+
+    // Must NOT fire at start of line / indentation
+    assert_eq!(eng.process(EngineInput::Space { layout: Language::Ru }, &app), EngineAction::NoOp);
+    assert_eq!(eng.process(EngineInput::Space { layout: Language::Ru }, &app), EngineAction::NoOp);
+
+    // Must NOT fire after punctuation, emoticons, or list markers
+    for (sample, layout) in [
+        ("привет.", Language::Ru),
+        ("привет,", Language::Ru),
+        ("привет!", Language::Ru),
+        ("привет?", Language::Ru),
+        ("привет:", Language::Ru),
+        (":)", Language::En),
+        ("))", Language::Ru),
+        ("1)", Language::Ru),
+        ("---", Language::En),
+    ] {
+        eng.reset_buffer();
+        let _ = type_word_and_space(&mut eng, sample, layout);
+        assert_eq!(
+            eng.process(EngineInput::Space { layout }, &app),
+            EngineAction::NoOp,
+            "double-space period must not trigger after `{sample}`"
+        );
+    }
+
+    // Backspace breaks double-space arming (`привет ` + `а` + BS + Space -> NoOp)
+    eng.reset_buffer();
+    assert_eq!(type_word_and_space(&mut eng, "привет", Language::Ru), EngineAction::NoOp);
+    assert_eq!(eng.process(EngineInput::Char { ch: 'а', layout: Language::Ru }, &app), EngineAction::NoOp);
+    assert_eq!(eng.process(EngineInput::Backspace, &app), EngineAction::NoOp);
+    assert_eq!(eng.process(EngineInput::Space { layout: Language::Ru }, &app), EngineAction::NoOp);
+
+    // UndoLast restores `"  "` and clears sentence_start so next word is NOT falsely capitalized
+    eng.reset_buffer();
+    assert_eq!(type_word_and_space(&mut eng, "привет", Language::Ru), EngineAction::NoOp);
+    assert_replaced(eng.process(EngineInput::Space { layout: Language::Ru }, &app), ". ");
+    match eng.process(EngineInput::UndoLast, &app) {
+        EngineAction::ReplaceText { backspace_count, text, .. } => {
+            assert_eq!(backspace_count, 2);
+            assert_eq!(text, "  ");
+        }
+        other => panic!("expected UndoLast to restore two spaces, got {other:?}"),
+    }
+    assert_eq!(type_word_and_space(&mut eng, "мир", Language::Ru), EngineAction::NoOp);
+
+    // Disabled in IDEs (`Code.exe` has `disable_lists = true`)
+    let ide_app = ActiveAppState {
+        process_name: "Code.exe".to_string(),
+        is_password_field: false,
+    };
+    eng.reset_buffer();
+    for ch in "hello".chars() {
+        assert_eq!(eng.process(EngineInput::Char { ch, layout: Language::En }, &ide_app), EngineAction::NoOp);
+    }
+    assert_eq!(eng.process(EngineInput::Space { layout: Language::En }, &ide_app), EngineAction::NoOp);
+    assert_eq!(eng.process(EngineInput::Space { layout: Language::En }, &ide_app), EngineAction::NoOp);
+
+    // Explicit config toggle off disables it everywhere
+    let mut cfg = KeyCraftConfig::default();
+    cfg.lists_case.double_space_period = false;
+    let mut eng_off = KeyCraftEngine::new(cfg);
+    assert_eq!(type_word_and_space(&mut eng_off, "привет", Language::Ru), EngineAction::NoOp);
+    assert_eq!(eng_off.process(EngineInput::Space { layout: Language::Ru }, &app), EngineAction::NoOp);
 }

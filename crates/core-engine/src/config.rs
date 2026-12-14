@@ -113,6 +113,8 @@ pub struct ListsCaseConfig {
     pub always_capitalize_first: bool,
     #[serde(default = "default_true")]
     pub remove_space_before_punctuation: bool,
+    #[serde(default = "default_true")]
+    pub double_space_period: bool,
     pub smart_lists: bool,
 }
 
@@ -122,6 +124,7 @@ impl Default for ListsCaseConfig {
             auto_capitalize_sentences: true,
             always_capitalize_first: false,
             remove_space_before_punctuation: true,
+            double_space_period: true,
             smart_lists: true,
         }
     }
