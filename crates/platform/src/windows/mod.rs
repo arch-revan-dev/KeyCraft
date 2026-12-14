@@ -139,6 +139,43 @@ impl PlatformBackend for WindowsBackend {
         pin_window::spawn_pinned_screenshot(png_bytes, screen_x, screen_y)
     }
 
+    fn spawn_managed_pin(
+        &self,
+        pin_id: u64,
+        png_bytes: Vec<u8>,
+        screen_x: i32,
+        screen_y: i32,
+        scale: f32,
+        initially_visible: bool,
+        on_event: crate::PinEventCallback,
+    ) -> PlatformResult<crate::PinWindowHandle> {
+        pin_window::spawn_managed_pin(
+            pin_id,
+            png_bytes,
+            screen_x,
+            screen_y,
+            scale,
+            initially_visible,
+            on_event,
+        )
+    }
+
+    fn update_managed_pin(
+        &self,
+        handle: crate::PinWindowHandle,
+        png_bytes: Vec<u8>,
+    ) -> PlatformResult<()> {
+        pin_window::update_managed_pin(handle, png_bytes)
+    }
+
+    fn set_managed_pin_visible(&self, handle: crate::PinWindowHandle, visible: bool) {
+        pin_window::set_managed_pin_visible(handle, visible);
+    }
+
+    fn destroy_managed_pin(&self, handle: crate::PinWindowHandle) {
+        pin_window::destroy_managed_pin(handle);
+    }
+
     fn list_running_apps(&self) -> Vec<RunningAppInfo> {
         focus::list_running_apps()
     }

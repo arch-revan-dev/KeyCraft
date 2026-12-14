@@ -13,7 +13,7 @@ use keycraft_platform::{RunningAppInfo, ScreenRect};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
-use crate::{store, tray, windows_mgr, AppState};
+use crate::{pins, store, tray, windows_mgr, AppState};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct RuntimeStatus {
@@ -43,6 +43,7 @@ pub struct CaptureMetadata {
     pub default_color: String,
     pub default_stroke_width: u8,
     pub image_format: ScreenshotFormat,
+    pub edit_pin_id: Option<u64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -329,8 +330,13 @@ pub fn get_capture_image_data_url(state: State<'_, AppState>) -> Result<String, 
     let Some(cap) = pending.as_ref() else {
         return Err("no active capture frame".to_string());
     };
+    let mime = if cap.frame.png_bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        "image/png"
+    } else {
+        "image/bmp"
+    };
     let encoded = base64::engine::general_purpose::STANDARD.encode(&cap.frame.png_bytes);
-    Ok(format!("data:image/bmp;base64,{encoded}"))
+    Ok(format!("data:{mime};base64,{encoded}"))
 }
 
 #[tauri::command]
@@ -445,17 +451,68 @@ pub fn screenshot_save_png(
 #[tauri::command]
 pub fn screenshot_pin_png(
     app: AppHandle,
-    state: State<'_, AppState>,
     png_base64: String,
     screen_x: i32,
     screen_y: i32,
-) -> Result<(), String> {
+    stash_only: Option<bool>,
+) -> Result<pins::PinSummary, String> {
+    let bytes = decode_image_data_url(&png_base64)?;
+    let show_on_screen = !stash_only.unwrap_or(false);
+    if show_on_screen {
+        windows_mgr::close_screenshot_overlay(&app);
+    }
+    pins::create_pin(&app, bytes, screen_x, screen_y, show_on_screen)
+}
+
+#[tauri::command]
+pub fn list_pinned_screenshots(state: State<'_, AppState>) -> Result<Vec<pins::PinSummary>, String> {
+    let store = state.pins.lock().map_err(|_| "pins lock poisoned")?;
+    Ok(store.list_summaries())
+}
+
+#[tauri::command]
+pub fn pin_set_visible(app: AppHandle, id: u64, visible: bool) -> Result<pins::PinSummary, String> {
+    pins::set_pin_visible(&app, id, visible)
+}
+
+#[tauri::command]
+pub fn pin_open_editor(app: AppHandle, id: u64) {
+    windows_mgr::open_pin_editor_overlay(app, id);
+}
+
+#[tauri::command]
+pub fn pin_save_edited(
+    app: AppHandle,
+    id: u64,
+    png_base64: String,
+) -> Result<pins::PinSummary, String> {
     let bytes = decode_image_data_url(&png_base64)?;
     windows_mgr::close_screenshot_overlay(&app);
+    pins::save_edited_pin(&app, id, bytes)
+}
+
+#[tauri::command]
+pub fn pin_copy(state: State<'_, AppState>, id: u64) -> Result<(), String> {
+    let bytes = state
+        .pins
+        .lock()
+        .map_err(|_| "pins lock poisoned")?
+        .get_png_bytes(id)
+        .ok_or_else(|| format!("pin #{id} not found"))?;
     state
         .platform
-        .pin_screenshot(bytes, screen_x, screen_y)
+        .copy_png_to_clipboard(&bytes)
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn pin_delete(app: AppHandle, id: u64) -> Result<(), String> {
+    pins::delete_pin(&app, id)
+}
+
+#[tauri::command]
+pub fn pins_set_all_visible(app: AppHandle, visible: bool) -> Result<Vec<pins::PinSummary>, String> {
+    pins::set_all_pins_visible(&app, visible)
 }
 
 #[tauri::command]

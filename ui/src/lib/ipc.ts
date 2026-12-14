@@ -3,6 +3,7 @@ import type {
   CaptureMetadata,
   EngineAction,
   KeyCraftConfig,
+  PinSummary,
   RunningAppInfo,
   RuntimeStatus,
   SandboxInputDto,
@@ -139,7 +140,7 @@ export async function getRuntimeStatus(): Promise<RuntimeStatus> {
       autostart: browserPreviewConfig.system.autostart,
       os_snipping_prtsc_enabled: false,
       elevated_mismatch: false,
-      version: '0.1.21',
+      version: '0.1.22',
       config_path: 'C:\\Users\\user\\AppData\\Roaming\\KeyCraft\\config\\config.json',
       default_screenshots_dir: 'C:\\Users\\user\\Pictures\\KeyCraft',
     };
@@ -155,7 +156,7 @@ export async function relaunchElevated(): Promise<void> {
 export async function getUpdateStatus(): Promise<UpdateInfo> {
   if (!isTauriRuntime()) {
     return {
-      current_version: '0.1.21',
+      current_version: '0.1.22',
       latest_version: null,
       update_available: false,
       release_url: null,
@@ -174,8 +175,8 @@ export async function getUpdateStatus(): Promise<UpdateInfo> {
 export async function checkForUpdate(): Promise<UpdateInfo> {
   if (!isTauriRuntime()) {
     return {
-      current_version: '0.1.21',
-      latest_version: '0.1.21',
+      current_version: '0.1.22',
+      latest_version: '0.1.22',
       update_available: false,
       release_url: 'https://github.com/arch-revan-dev/KeyCraft/releases',
       download_url: null,
@@ -248,6 +249,7 @@ export async function getCaptureMetadata(): Promise<CaptureMetadata> {
       default_color: '#DC2626',
       default_stroke_width: 3,
       image_format: 'png',
+      edit_pin_id: null,
     };
   }
   return invoke<CaptureMetadata>('get_capture_metadata');
@@ -281,9 +283,90 @@ export async function screenshotSavePng(
   return invoke<string>('screenshot_save_png', { pngBase64, fileBase64: fileBase64 ?? null });
 }
 
-export async function screenshotPinPng(pngBase64: string, screenX: number, screenY: number): Promise<void> {
+let devPinSeq = 1;
+let devPins: PinSummary[] = [];
+
+export function getPinThumbnailUrl(pin: PinSummary): string {
+  if (pin.preview_data_url) return pin.preview_data_url;
+  return `http://keycraft-capture.localhost/pin/${pin.id}?v=${pin.revision}`;
+}
+
+export async function listPinnedScreenshots(): Promise<PinSummary[]> {
+  if (!isTauriRuntime()) return [...devPins];
+  return invoke<PinSummary[]>('list_pinned_screenshots');
+}
+
+export async function screenshotPinPng(
+  pngBase64: string,
+  screenX: number,
+  screenY: number,
+  stashOnly = false
+): Promise<PinSummary> {
+  if (!isTauriRuntime()) {
+    const item: PinSummary = {
+      id: devPinSeq++,
+      width: 480,
+      height: 280,
+      screen_x: screenX,
+      screen_y: screenY,
+      scale: 1,
+      pinned_on_screen: !stashOnly,
+      revision: 1,
+      created_at: Date.now(),
+      preview_data_url: pngBase64,
+    };
+    devPins = [item, ...devPins];
+    return item;
+  }
+  return invoke<PinSummary>('screenshot_pin_png', { pngBase64, screenX, screenY, stashOnly });
+}
+
+export async function pinSetVisible(id: number, visible: boolean): Promise<PinSummary> {
+  if (!isTauriRuntime()) {
+    devPins = devPins.map((p) => (p.id === id ? { ...p, pinned_on_screen: visible } : p));
+    const found = devPins.find((p) => p.id === id);
+    if (!found) throw new Error('pin not found');
+    return found;
+  }
+  return invoke<PinSummary>('pin_set_visible', { id, visible });
+}
+
+export async function pinOpenEditor(id: number): Promise<void> {
   if (!isTauriRuntime()) return;
-  await invoke<void>('screenshot_pin_png', { pngBase64, screenX, screenY });
+  await invoke<void>('pin_open_editor', { id });
+}
+
+export async function pinSaveEdited(id: number, pngBase64: string): Promise<PinSummary> {
+  if (!isTauriRuntime()) {
+    devPins = devPins.map((p) =>
+      p.id === id ? { ...p, revision: p.revision + 1, preview_data_url: pngBase64 } : p
+    );
+    const found = devPins.find((p) => p.id === id);
+    if (!found) throw new Error('pin not found');
+    return found;
+  }
+  return invoke<PinSummary>('pin_save_edited', { id, pngBase64 });
+}
+
+export async function pinCopy(id: number): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke<void>('pin_copy', { id });
+}
+
+export async function pinDelete(id: number): Promise<void> {
+  if (!isTauriRuntime()) {
+    devPins = devPins.filter((p) => p.id !== id);
+    return;
+  }
+  await invoke<void>('pin_delete', { id });
+}
+
+export async function pinsSetAllVisible(visible: boolean): Promise<PinSummary[]> {
+  if (!isTauriRuntime()) {
+    devPins = devPins.map((p) => ({ ...p, pinned_on_screen: visible }));
+    return [...devPins];
+  }
+  return invoke<PinSummary[]>('pins_set_all_visible', { visible });
 }
 
 export async function screenshotClose(): Promise<void> {

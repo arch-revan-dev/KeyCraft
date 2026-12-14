@@ -4,6 +4,7 @@
 mod commands;
 mod daemon;
 mod logger;
+mod pins;
 mod store;
 mod tray;
 mod updater;
@@ -20,6 +21,7 @@ pub struct PendingCapture {
     pub frame: CapturedFrame,
     pub mode: String,
     pub capture_id: u64,
+    pub edit_pin_id: Option<u64>,
 }
 
 pub struct AppState {
@@ -27,8 +29,10 @@ pub struct AppState {
     pub sandbox_engine: Arc<Mutex<KeyCraftEngine>>,
     pub platform: Arc<dyn PlatformBackend>,
     pub pending_capture: Arc<Mutex<Option<PendingCapture>>>,
+    pub pins: Arc<Mutex<pins::PinStore>>,
     pub capture_seq: AtomicU64,
     pub overlay_ready: AtomicBool,
+    pub overlay_active: AtomicBool,
     pub update_info: Arc<Mutex<updater::UpdateInfo>>,
 }
 
@@ -155,10 +159,12 @@ pub fn run() {
     let engine = Arc::new(Mutex::new(KeyCraftEngine::new(initial_cfg.clone())));
     let sandbox_engine = Arc::new(Mutex::new(KeyCraftEngine::new(initial_cfg)));
     let pending_capture: Arc<Mutex<Option<PendingCapture>>> = Arc::new(Mutex::new(None));
+    let pins_store = Arc::new(Mutex::new(pins::PinStore::load_from_disk()));
     let update_info: Arc<Mutex<updater::UpdateInfo>> =
         Arc::new(Mutex::new(updater::UpdateInfo::idle()));
 
     let capture_for_proto = Arc::clone(&pending_capture);
+    let pins_for_proto = Arc::clone(&pins_store);
 
     let app = tauri::Builder::default()
         .manage(AppState {
@@ -166,17 +172,40 @@ pub fn run() {
             sandbox_engine,
             platform: Arc::clone(&platform),
             pending_capture,
+            pins: pins_store,
             capture_seq: AtomicU64::new(1),
             overlay_ready: AtomicBool::new(false),
+            overlay_active: AtomicBool::new(false),
             update_info,
         })
-        // Zero-disk, zero-network custom URI protocol streaming the in-memory screenshot BMP to the overlay
-        .register_uri_scheme_protocol("keycraft-capture", move |_ctx, _req| {
+        // Zero-disk, zero-network custom URI protocol streaming in-memory captures & pinned PNGs
+        .register_uri_scheme_protocol("keycraft-capture", move |_ctx, req| {
+            let path = req.uri().path();
+            if let Some(rest) = path.strip_prefix("/pin/") {
+                let pin_id = rest.trim_matches('/').parse::<u64>().ok();
+                let bytes = pin_id
+                    .and_then(|id| pins_for_proto.lock().ok().and_then(|p| p.get_png_bytes(id)))
+                    .unwrap_or_default();
+                return tauri::http::Response::builder()
+                    .status(if bytes.is_empty() { 404 } else { 200 })
+                    .header("Content-Type", "image/png")
+                    .header("Access-Control-Allow-Origin", "*")
+                    .header("Cache-Control", "no-store")
+                    .body(bytes)
+                    .unwrap_or_else(|_| tauri::http::Response::new(Vec::new()));
+            }
+
             let bytes = capture_for_proto
                 .lock()
                 .ok()
                 .and_then(|g| g.as_ref().map(|c| c.frame.png_bytes.clone()))
                 .unwrap_or_default();
+
+            let content_type = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+                "image/png"
+            } else {
+                "image/bmp"
+            };
 
             if bytes.is_empty() {
                 logger::log_line("WARN", "keycraft-capture protocol requested with empty frame");
@@ -189,7 +218,7 @@ pub fn run() {
 
             tauri::http::Response::builder()
                 .status(if bytes.is_empty() { 404 } else { 200 })
-                .header("Content-Type", "image/bmp")
+                .header("Content-Type", content_type)
                 .header("Access-Control-Allow-Origin", "*")
                 .header("Cache-Control", "no-store")
                 .body(bytes)
@@ -222,6 +251,13 @@ pub fn run() {
             commands::screenshot_save_png,
             commands::screenshot_pin_png,
             commands::screenshot_close,
+            commands::list_pinned_screenshots,
+            commands::pin_set_visible,
+            commands::pin_open_editor,
+            commands::pin_save_edited,
+            commands::pin_copy,
+            commands::pin_delete,
+            commands::pins_set_all_visible,
         ])
         .setup(move |app| {
             tray::setup_tray(

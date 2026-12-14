@@ -19,6 +19,7 @@
     Copy,
     Save,
     Pin,
+    FolderDown,
     Check,
     X,
     GripHorizontal,
@@ -28,7 +29,15 @@
   import {
     getCaptureImageDataUrl,
     getCaptureMetadata,
+    getPinThumbnailUrl,
     isTauriRuntime,
+    listPinnedScreenshots,
+    pinCopy,
+    pinDelete,
+    pinOpenEditor,
+    pinSaveEdited,
+    pinSetVisible,
+    pinsSetAllVisible,
     screenshotClose,
     screenshotCopyPng,
     screenshotOverlayReady,
@@ -36,7 +45,8 @@
     screenshotReveal,
     screenshotSavePng,
   } from '../lib/ipc';
-  import type { CaptureMetadata } from '../lib/types';
+  import type { CaptureMetadata, PinSummary } from '../lib/types';
+  import PinFolderDock from './PinFolderDock.svelte';
   import {
     CALM_COLORS,
     STROKE_WIDTHS,
@@ -136,6 +146,29 @@
   let toolbarHeight = $state(42);
   let viewportW = $state(typeof window !== 'undefined' ? window.innerWidth : 1280);
   let viewportH = $state(typeof window !== 'undefined' ? window.innerHeight : 720);
+
+  let pins = $state<PinSummary[]>([]);
+  let folderOpen = $state(false);
+  let folderMotion = $state<'idle' | 'catching' | 'bouncing' | 'pulling'>('idle');
+  let flyGhost = $state<{
+    id: number;
+    src: string;
+    mode: 'in' | 'out';
+    fromX: number;
+    fromY: number;
+    fromW: number;
+    fromH: number;
+    toX: number;
+    toY: number;
+    toW: number;
+    toH: number;
+  } | null>(null);
+  let flySeq = 0;
+  let folderMotionTimer: ReturnType<typeof setTimeout> | null = null;
+  let flyTimer: ReturnType<typeof setTimeout> | null = null;
+  let pinEditPending = false;
+
+  const isPinEditMode = $derived(meta?.edit_pin_id != null);
 
   let lastFocusedPromptId = 0;
   $effect(() => {
@@ -270,6 +303,97 @@
     return c;
   }
 
+  function buildPinEditBackdrop(
+    img: HTMLImageElement,
+    cssW: number,
+    cssH: number
+  ): { canvas: HTMLCanvasElement; sel: SelectionBox } {
+    const dpr = window.devicePixelRatio || 1;
+    const physW = Math.max(1, Math.round(cssW * dpr));
+    const physH = Math.max(1, Math.round(cssH * dpr));
+    const canvas = document.createElement('canvas');
+    canvas.width = physW;
+    canvas.height = physH;
+    const ctx = canvas.getContext('2d')!;
+
+    ctx.fillStyle = '#121216';
+    ctx.fillRect(0, 0, physW, physH);
+
+    const imgW = Math.max(1, img.naturalWidth || meta?.width || 320);
+    const imgH = Math.max(1, img.naturalHeight || meta?.height || 200);
+    const maxW = Math.floor(physW * 0.84);
+    const maxH = Math.floor(physH * 0.74);
+    const fit = Math.min(1, maxW / imgW, maxH / imgH);
+    const drawW = Math.max(1, Math.round(imgW * fit));
+    const drawH = Math.max(1, Math.round(imgH * fit));
+    const ox = Math.floor((physW - drawW) / 2);
+    const oy = Math.floor((physH - drawH) / 2);
+
+    ctx.imageSmoothingEnabled = fit < 1;
+    ctx.drawImage(img, 0, 0, imgW, imgH, ox, oy, drawW, drawH);
+
+    return {
+      canvas,
+      sel: {
+        x: ox / dpr,
+        y: oy / dpr,
+        w: drawW / dpr,
+        h: drawH / dpr,
+      },
+    };
+  }
+
+  async function refreshPins() {
+    try {
+      pins = await listPinnedScreenshots();
+    } catch {
+      // Ignore transient errors
+    }
+  }
+
+  function triggerFlyAnimation(
+    params: {
+      src: string;
+      mode: 'in' | 'out';
+      fromX: number;
+      fromY: number;
+      fromW: number;
+      fromH: number;
+      toX: number;
+      toY: number;
+      toW: number;
+      toH: number;
+    },
+    onComplete?: () => void
+  ) {
+    if (flyTimer !== null) clearTimeout(flyTimer);
+    if (folderMotionTimer !== null) clearTimeout(folderMotionTimer);
+
+    flyGhost = { id: ++flySeq, ...params };
+    if (params.mode === 'in') {
+      folderMotion = 'catching';
+      folderMotionTimer = setTimeout(() => {
+        folderMotion = 'bouncing';
+        folderMotionTimer = setTimeout(() => {
+          folderMotion = 'idle';
+        }, 420);
+      }, 280);
+      flyTimer = setTimeout(() => {
+        flyGhost = null;
+        onComplete?.();
+      }, 370);
+    } else {
+      folderMotion = 'pulling';
+      flyTimer = setTimeout(() => {
+        flyGhost = null;
+        onComplete?.();
+      }, 360);
+      folderMotionTimer = setTimeout(() => {
+        folderMotion = 'idle';
+      }, 420);
+    }
+  }
+
   function syncCanvasScale(): { cssW: number; cssH: number } {
     const cssW = Math.max(1, window.innerWidth);
     const cssH = Math.max(1, window.innerHeight);
@@ -342,6 +466,7 @@
     let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
     let unlistenOpen: (() => void) | null = null;
     let unlistenClear: (() => void) | null = null;
+    let unlistenPins: (() => void) | null = null;
 
     const clearFallbackTimer = () => {
       if (fallbackTimer !== null) {
@@ -371,6 +496,10 @@
       hoverHandle = null;
       spaceHeld = false;
       draggingText = false;
+      folderOpen = false;
+      flyGhost = null;
+      folderMotion = 'idle';
+      pinEditPending = false;
       zoom = 1;
       panX = 0;
       panY = 0;
@@ -399,6 +528,8 @@
       hoverHandle = null;
       spaceHeld = false;
       draggingText = false;
+      folderOpen = false;
+      pinEditPending = false;
       zoom = 1;
       panX = 0;
       panY = 0;
@@ -407,6 +538,7 @@
       cursor = { x: 0, y: 0, visible: false };
       activeColor = m.default_color || '#DC2626';
       strokeWidth = m.default_stroke_width || 3;
+      void refreshPins();
 
       const img = new Image();
       img.crossOrigin = 'anonymous';
@@ -432,16 +564,32 @@
         if (activeCaptureId !== m.capture_id) return;
         loaded = true;
         clearFallbackTimer();
-        bgSource = img;
-        const { cssW, cssH } = syncCanvasScale();
-        initSelectionForMode(m, cssW, cssH, scaleX, scaleY);
+        const cssW = Math.max(1, window.innerWidth);
+        const cssH = Math.max(1, window.innerHeight);
+        if (m.edit_pin_id != null) {
+          const studio = buildPinEditBackdrop(img, cssW, cssH);
+          bgSource = studio.canvas;
+          syncCanvasScale();
+          selection = studio.sel;
+          phase = 'annotating';
+        } else {
+          bgSource = img;
+          const dims = syncCanvasScale();
+          initSelectionForMode(m, dims.cssW, dims.cssH, scaleX, scaleY);
+        }
         rebuildBakedCanvas();
         redraw();
         void screenshotReveal(m.capture_id);
         requestAnimationFrame(() => {
           if (activeCaptureId !== m.capture_id) return;
           const next = syncCanvasScale();
-          if (m.mode === 'fullscreen' || m.mode === 'window') {
+          if (m.edit_pin_id != null && annotations.length === 0) {
+            const studio = buildPinEditBackdrop(img, next.cssW, next.cssH);
+            bgSource = studio.canvas;
+            syncCanvasScale();
+            selection = studio.sel;
+            phase = 'annotating';
+          } else if (m.mode === 'fullscreen' || m.mode === 'window') {
             initSelectionForMode(m, next.cssW, next.cssH, scaleX, scaleY);
           }
           rebuildBakedCanvas();
@@ -502,9 +650,13 @@
           unlistenClear = await listen('overlay-clear', () => {
             resetOverlayState();
           });
+          unlistenPins = await listen<PinSummary[]>('pins-changed', (ev) => {
+            pins = ev.payload;
+          });
         } catch {
           // Non-fatal: window.__kcLoadPending + focus listener still deliver captures
         }
+        void refreshPins();
         const pending = await screenshotOverlayReady();
         if (pending) {
           loadCapture(pending);
@@ -521,6 +673,7 @@
         phase = 'annotating';
         rebuildBakedCanvas();
         redraw();
+        void refreshPins();
       }
     })();
 
@@ -572,7 +725,11 @@
 
       if (e.key === 'Escape') {
         e.preventDefault();
-        screenshotClose();
+        if (folderOpen) {
+          folderOpen = false;
+        } else {
+          screenshotClose();
+        }
         return;
       }
 
@@ -597,10 +754,22 @@
         return;
       }
 
-      if (e.key === 'Enter' || (mod && e.code === 'KeyC')) {
+      if (e.key === 'Enter') {
         if (selection && selection.w > 4 && selection.h > 4) {
           e.preventDefault();
-          handleCopy();
+          if (isPinEditMode) {
+            void handleSaveEditedPin();
+          } else {
+            void handleCopy();
+          }
+        }
+        return;
+      }
+
+      if (mod && e.code === 'KeyC') {
+        if (selection && selection.w > 4 && selection.h > 4) {
+          e.preventDefault();
+          void handleCopy();
         }
         return;
       }
@@ -663,10 +832,13 @@
     return () => {
       clearFallbackTimer();
       if (rafId !== null) cancelAnimationFrame(rafId);
+      if (flyTimer !== null) clearTimeout(flyTimer);
+      if (folderMotionTimer !== null) clearTimeout(folderMotionTimer);
       delete kcWin.__kcLoadPending;
       delete kcWin.__kcClearOverlay;
       unlistenOpen?.();
       unlistenClear?.();
+      unlistenPins?.();
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('resize', onResize);
@@ -1266,13 +1438,186 @@
     await screenshotSavePng(png, fileData);
   }
 
-  async function handlePin() {
+  async function handlePin(stashOnly = false) {
+    if (pinEditPending) return;
     commitTextPrompt();
-    const png = renderExport();
+    const png = renderExport('png');
     if (!png || !selection) return;
+
     const sx = (meta?.origin_x ?? 0) + Math.round(selection.x * scaleX);
     const sy = (meta?.origin_y ?? 0) + Math.round(selection.y * scaleY);
-    await screenshotPinPng(png, sx, sy);
+    const tl = worldToScreen(selection.x, selection.y);
+    const fromW = Math.max(40, Math.min(viewportW, selection.w * zoom));
+    const fromH = Math.max(30, Math.min(viewportH, selection.h * zoom));
+
+    pinEditPending = true;
+
+    if (stashOnly) {
+      try {
+        await screenshotPinPng(png, sx, sy, true);
+        await refreshPins();
+      } catch {
+        // Ignore
+      }
+      triggerFlyAnimation(
+        {
+          src: png,
+          mode: 'in',
+          fromX: tl.x,
+          fromY: tl.y,
+          fromW,
+          fromH,
+          toX: 28,
+          toY: viewportH - 64,
+          toW: 48,
+          toH: 34,
+        },
+        () => {
+          pinEditPending = false;
+        }
+      );
+      return;
+    }
+
+    // Play tactile fly-into-folder animation, then spawn the ironclad desktop pin window
+    triggerFlyAnimation(
+      {
+        src: png,
+        mode: 'in',
+        fromX: tl.x,
+        fromY: tl.y,
+        fromW,
+        fromH,
+        toX: 28,
+        toY: viewportH - 64,
+        toW: 48,
+        toH: 34,
+      },
+      async () => {
+        try {
+          await screenshotPinPng(png, sx, sy, false);
+          await refreshPins();
+        } finally {
+          pinEditPending = false;
+        }
+      }
+    );
+  }
+
+  async function handleSaveEditedPin() {
+    if (meta?.edit_pin_id == null) return;
+    commitTextPrompt();
+    const png = renderExport('png');
+    if (!png) return;
+    const pinId = meta.edit_pin_id;
+    await pinSaveEdited(pinId, png);
+    await refreshPins();
+    if (!isTauriRuntime()) {
+      meta = { ...meta, edit_pin_id: null, mode: 'region' };
+    }
+  }
+
+  async function handlePullOutPin(pin: PinSummary, sourceRect: DOMRect | null) {
+    const startX = sourceRect ? sourceRect.left + 8 : 28;
+    const startY = sourceRect ? sourceRect.top + 8 : viewportH - 64;
+    const targetW = Math.min(260, Math.max(120, Math.round(pin.width * 0.45)));
+    const targetH = Math.min(180, Math.max(84, Math.round((targetW * pin.height) / Math.max(1, pin.width))));
+    const targetX = Math.max(120, Math.min(viewportW - targetW - 40, Math.round(viewportW * 0.44)));
+    const targetY = Math.max(80, Math.min(viewportH - targetH - 120, Math.round(viewportH * 0.24)));
+
+    triggerFlyAnimation({
+      src: getPinThumbnailUrl(pin),
+      mode: 'out',
+      fromX: startX,
+      fromY: startY,
+      fromW: 64,
+      fromH: 46,
+      toX: targetX,
+      toY: targetY,
+      toW: targetW,
+      toH: targetH,
+    });
+    await pinSetVisible(pin.id, true);
+    await refreshPins();
+  }
+
+  async function handleTuckInPin(pin: PinSummary, sourceRect: DOMRect | null) {
+    const startX = sourceRect ? sourceRect.left + 20 : Math.round(viewportW * 0.42);
+    const startY = sourceRect ? sourceRect.top - 40 : Math.round(viewportH * 0.28);
+    triggerFlyAnimation({
+      src: getPinThumbnailUrl(pin),
+      mode: 'in',
+      fromX: startX,
+      fromY: Math.max(40, startY),
+      fromW: 150,
+      fromH: 100,
+      toX: 28,
+      toY: viewportH - 64,
+      toW: 48,
+      toH: 34,
+    });
+    await pinSetVisible(pin.id, false);
+    await refreshPins();
+  }
+
+  async function handleEditPin(pin: PinSummary) {
+    folderOpen = false;
+    if (isTauriRuntime()) {
+      await pinOpenEditor(pin.id);
+      return;
+    }
+    // Dev preview fallback: load pin directly into Pin Edit Mode
+    const src = getPinThumbnailUrl(pin);
+    const img = new Image();
+    img.onload = () => {
+      const studio = buildPinEditBackdrop(img, viewportW, viewportH);
+      meta = {
+        capture_id: Date.now(),
+        origin_x: 0,
+        origin_y: 0,
+        width: pin.width,
+        height: pin.height,
+        mode: 'pin_edit',
+        active_window_rect: null,
+        visible_windows: [],
+        show_magnifier: false,
+        default_color: activeColor,
+        default_stroke_width: strokeWidth,
+        image_format: 'png',
+        edit_pin_id: pin.id,
+      };
+      bgSource = studio.canvas;
+      annotations = [];
+      redoStack = [];
+      draftItem = null;
+      textPrompt = null;
+      zoom = 1;
+      panX = 0;
+      panY = 0;
+      syncCanvasScale();
+      selection = studio.sel;
+      phase = 'annotating';
+      rebuildBakedCanvas();
+      redraw();
+    };
+    img.src = src;
+  }
+
+  async function handleCopyPin(pin: PinSummary) {
+    await pinCopy(pin.id);
+  }
+
+  async function handleDeletePin(pin: PinSummary) {
+    await pinDelete(pin.id);
+    await refreshPins();
+  }
+
+  async function handleShowAllPins() {
+    pins = await pinsSetAllVisible(true);
+  }
+
+  async function handleTuckAllPins() {
+    pins = await pinsSetAllVisible(false);
   }
 
   const dimPillPos = $derived.by(() => {
@@ -1329,7 +1674,18 @@
 >
   <canvas bind:this={canvasEl} class="stage"></canvas>
 
-  {#if phase === 'selecting' && !draggingSelection}
+  {#if isPinEditMode}
+    <div class="hint-pill edit-banner">
+      <Pin size={13} strokeWidth={1.8} />
+      <span>Редактирование закрепа #{meta?.edit_pin_id}</span>
+      <span class="hint-sep"></span>
+      <kbd>Enter</kbd>
+      <span>сохранить</span>
+      <span class="hint-sep"></span>
+      <kbd>Esc</kbd>
+      <span>отмена</span>
+    </div>
+  {:else if phase === 'selecting' && !draggingSelection}
     <div class="hint-pill">
       <span>Выделите область мышью</span>
       <span class="hint-sep"></span>
@@ -1582,21 +1938,66 @@
       <span class="divider"></span>
 
       <div class="tool-group actions">
-        <button type="button" class="tool-btn" title="Закрепить поверх окон" onclick={handlePin}>
-          <Pin size={15} strokeWidth={1.6} />
-        </button>
-        <button type="button" class="tool-btn" title={`Сохранить ${(meta?.image_format ?? 'png').toUpperCase()} (Ctrl+S)`} onclick={handleSave}>
-          <Save size={15} strokeWidth={1.6} />
-        </button>
-        <button type="button" class="tool-btn primary" title="Копировать в буфер (Enter / Ctrl+C)" onclick={handleCopy}>
-          <Copy size={14} strokeWidth={1.6} />
-          <span>Копировать</span>
-        </button>
+        {#if isPinEditMode}
+          <button type="button" class="tool-btn" title="Копировать в буфер (Ctrl+C)" onclick={handleCopy}>
+            <Copy size={14} strokeWidth={1.6} />
+          </button>
+          <button type="button" class="tool-btn" title={`Сохранить ${(meta?.image_format ?? 'png').toUpperCase()} (Ctrl+S)`} onclick={handleSave}>
+            <Save size={15} strokeWidth={1.6} />
+          </button>
+          <button type="button" class="tool-btn primary" title="Сохранить изменения в закреп (Enter)" onclick={handleSaveEditedPin}>
+            <Check size={14} strokeWidth={2} />
+            <span>Сохранить закреп</span>
+          </button>
+        {:else}
+          <button type="button" class="tool-btn" title="Сложить в папочку закрепов (не закрывая скриншотер)" onclick={() => handlePin(true)}>
+            <FolderDown size={15} strokeWidth={1.6} />
+          </button>
+          <button type="button" class="tool-btn" title="Закрепить поверх всех окон (железнобетонно)" onclick={() => handlePin(false)}>
+            <Pin size={15} strokeWidth={1.6} />
+          </button>
+          <button type="button" class="tool-btn" title={`Сохранить ${(meta?.image_format ?? 'png').toUpperCase()} (Ctrl+S)`} onclick={handleSave}>
+            <Save size={15} strokeWidth={1.6} />
+          </button>
+          <button type="button" class="tool-btn primary" title="Копировать в буфер (Enter / Ctrl+C)" onclick={handleCopy}>
+            <Copy size={14} strokeWidth={1.6} />
+            <span>Копировать</span>
+          </button>
+        {/if}
         <button type="button" class="tool-btn close-btn" title="Закрыть (Esc)" onclick={() => screenshotClose()}>
           <X size={15} strokeWidth={1.7} />
         </button>
       </div>
     </div>
+  {/if}
+
+  <PinFolderDock
+    {pins}
+    open={folderOpen}
+    {folderMotion}
+    faded={isDrawingOrResizing || draggingSelection}
+    editingPinId={meta?.edit_pin_id ?? null}
+    ontoggle={() => (folderOpen = !folderOpen)}
+    onpullout={handlePullOutPin}
+    ontuckin={handleTuckInPin}
+    onedit={handleEditPin}
+    oncopy={handleCopyPin}
+    ondelete={handleDeletePin}
+    onshowall={handleShowAllPins}
+    ontuckall={handleTuckAllPins}
+  />
+
+  {#if flyGhost}
+    {#key flyGhost.id}
+      <div
+        class="fly-ghost"
+        class:fly-in={flyGhost.mode === 'in'}
+        class:fly-out={flyGhost.mode === 'out'}
+        style={`--fx:${flyGhost.fromX}px;--fy:${flyGhost.fromY}px;--fw:${flyGhost.fromW}px;--fh:${flyGhost.fromH}px;--tx:${flyGhost.toX}px;--ty:${flyGhost.toY}px;--tw:${flyGhost.toW}px;--th:${flyGhost.toH}px`}
+      >
+        <img src={flyGhost.src} alt="" draggable="false" />
+      </div>
+    {/key}
   {/if}
 </div>
 
@@ -2004,5 +2405,76 @@
   .width-dot {
     border-radius: 999px;
     background: currentColor;
+  }
+
+  .edit-banner {
+    border-color: rgba(96, 165, 250, 0.45);
+    color: #dbeafe;
+  }
+
+  .fly-ghost {
+    position: fixed;
+    left: 0;
+    top: 0;
+    z-index: 40;
+    border-radius: 8px;
+    overflow: hidden;
+    border: 2px solid #60a5fa;
+    box-shadow:
+      0 14px 36px rgba(37, 99, 235, 0.45),
+      0 0 0 1px rgba(255, 255, 255, 0.25);
+    pointer-events: none;
+    will-change: transform, width, height, opacity;
+  }
+
+  .fly-ghost img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+
+  .fly-ghost.fly-in {
+    animation: pinFlyIn 360ms cubic-bezier(0.32, 0, 0.2, 1) forwards;
+  }
+
+  .fly-ghost.fly-out {
+    animation: pinFlyOut 350ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  }
+
+  @keyframes pinFlyIn {
+    0% {
+      transform: translate3d(var(--fx), var(--fy), 0) rotate(0deg) scale(1);
+      width: var(--fw);
+      height: var(--fh);
+      opacity: 0.96;
+    }
+    55% {
+      opacity: 0.92;
+    }
+    100% {
+      transform: translate3d(var(--tx), var(--ty), 0) rotate(-9deg) scale(0.76);
+      width: var(--tw);
+      height: var(--th);
+      opacity: 0;
+    }
+  }
+
+  @keyframes pinFlyOut {
+    0% {
+      transform: translate3d(var(--fx), var(--fy), 0) rotate(-8deg) scale(0.75);
+      width: var(--fw);
+      height: var(--fh);
+      opacity: 0.25;
+    }
+    55% {
+      opacity: 0.98;
+    }
+    100% {
+      transform: translate3d(var(--tx), var(--ty), 0) rotate(0deg) scale(1);
+      width: var(--tw);
+      height: var(--th);
+      opacity: 0;
+    }
   }
 </style>

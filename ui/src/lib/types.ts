@@ -148,6 +148,20 @@ export interface CaptureMetadata {
   default_color: string;
   default_stroke_width: number;
   image_format: ScreenshotFormat;
+  edit_pin_id?: number | null;
+}
+
+export interface PinSummary {
+  id: number;
+  width: number;
+  height: number;
+  screen_x: number;
+  screen_y: number;
+  scale: number;
+  pinned_on_screen: boolean;
+  revision: number;
+  created_at: number;
+  preview_data_url?: string;
 }
 
 export type EngineAction =

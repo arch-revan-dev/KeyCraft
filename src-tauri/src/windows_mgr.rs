@@ -72,6 +72,7 @@ pub fn build_capture_metadata(
         default_color: shot_cfg.default_color.clone(),
         default_stroke_width: shot_cfg.default_stroke_width,
         image_format: shot_cfg.image_format,
+        edit_pin_id: cap.edit_pin_id,
     }
 }
 
@@ -82,6 +83,8 @@ fn attach_overlay_handlers(app: &AppHandle, win: &WebviewWindow) {
         WindowEvent::CloseRequested { api, .. } => {
             // Keep the warm WebView2 alive; clear frame state before hiding.
             api.prevent_close();
+            let state = app_handle.state::<AppState>();
+            state.overlay_active.store(false, Ordering::Release);
             let _ = win_clone.emit("overlay-clear", ());
             let _ = win_clone.eval("window.__kcClearOverlay && window.__kcClearOverlay()");
             let _ = win_clone.hide();
@@ -90,6 +93,7 @@ fn attach_overlay_handlers(app: &AppHandle, win: &WebviewWindow) {
         WindowEvent::Destroyed => {
             let state = app_handle.state::<AppState>();
             state.overlay_ready.store(false, Ordering::Release);
+            state.overlay_active.store(false, Ordering::Release);
             clear_pending_capture(&app_handle);
             logger::log_line("INFO", "screenshot overlay destroyed");
         }
@@ -121,6 +125,8 @@ fn create_overlay_window(app: &AppHandle, url: &str) -> Result<WebviewWindow, St
 
 /// Unload the cached overlay when the user disables the screenshotter in Settings.
 pub fn destroy_screenshot_overlay(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    state.overlay_active.store(false, Ordering::Release);
     clear_pending_capture(app);
     let app_ui = app.clone();
     let _ = app.run_on_main_thread(move || {
@@ -156,33 +162,36 @@ pub fn reveal_screenshot_overlay(app: &AppHandle, capture_id: u64) {
 }
 
 /// Capture screen off the UI thread, then show the frameless overlay immediately.
-/// First capture creates the transparent WebView2; every subsequent capture reuses it in ~25-40ms.
+/// Blocks nested triggers while the overlay is already open so you never get a screenshot of a screenshot.
 pub fn open_screenshot_overlay_async(app: AppHandle, mode: String) {
+    let state = app.state::<AppState>();
+    let already_visible = app
+        .get_webview_window(OVERLAY_LABEL)
+        .and_then(|w| w.is_visible().ok())
+        .unwrap_or(false);
+    if already_visible || state.overlay_active.swap(true, Ordering::AcqRel) {
+        logger::log_line("INFO", "screenshot request ignored — overlay already open");
+        let app_focus = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if let Some(w) = app_focus.get_webview_window(OVERLAY_LABEL) {
+                let _ = w.set_always_on_top(true);
+                let _ = w.set_focus();
+            }
+        });
+        return;
+    }
+
     logger::log_line("INFO", &format!("screenshot requested (mode={mode})"));
-    std::thread::Builder::new()
+    let spawn_res = std::thread::Builder::new()
         .name("keycraft-capture-worker".to_string())
         .spawn(move || {
             let started = std::time::Instant::now();
             let state = app.state::<AppState>();
 
-            // If overlay is currently visible (user hit PrtSc twice), hide it before capturing.
-            let was_visible = app
-                .get_webview_window(OVERLAY_LABEL)
-                .and_then(|w| w.is_visible().ok())
-                .unwrap_or(false);
-            if was_visible {
-                let app_hide = app.clone();
-                let _ = app.run_on_main_thread(move || {
-                    if let Some(w) = app_hide.get_webview_window(OVERLAY_LABEL) {
-                        let _ = w.hide();
-                    }
-                });
-                std::thread::sleep(std::time::Duration::from_millis(30));
-            }
-
             let frame = match state.platform.capture_virtual_screen() {
                 Ok(f) => f,
                 Err(e) => {
+                    state.overlay_active.store(false, Ordering::Release);
                     logger::log_line("ERROR", &format!("screen capture failed: {e}"));
                     return;
                 }
@@ -213,6 +222,7 @@ pub fn open_screenshot_overlay_async(app: AppHandle, mode: String) {
                 frame,
                 mode: mode.clone(),
                 capture_id,
+                edit_pin_id: None,
             };
             let metadata = build_capture_metadata(&pending_cap, &shot_cfg);
 
@@ -242,18 +252,107 @@ pub fn open_screenshot_overlay_async(app: AppHandle, mode: String) {
                             let _ = win.set_focus();
                         }
                         Err(e) => {
+                            let st = app_ui.state::<AppState>();
+                            st.overlay_active.store(false, Ordering::Release);
                             clear_pending_capture(&app_ui);
                             logger::log_line("ERROR", &e);
                         }
                     }
                 }
             });
-        })
-        .ok();
+        });
+
+    if spawn_res.is_err() {
+        state.overlay_active.store(false, Ordering::Release);
+    }
+}
+
+/// Open (or seamlessly switch) the overlay editor into dedicated Pin Edit Mode for an existing pin.
+pub fn open_pin_editor_overlay(app: AppHandle, pin_id: u64) {
+    let state = app.state::<AppState>();
+    let snapshot = state
+        .pins
+        .lock()
+        .ok()
+        .and_then(|p| p.get_entry_snapshot(pin_id));
+    let Some((summary, png_bytes, _)) = snapshot else {
+        logger::log_line("WARN", &format!("pin #{pin_id} not found for editing"));
+        return;
+    };
+
+    state.overlay_active.store(true, Ordering::Release);
+
+    let capture_id = state.capture_seq.fetch_add(1, Ordering::Relaxed);
+    let shot_cfg = state
+        .engine
+        .lock()
+        .map(|e| e.config().screenshot.clone())
+        .unwrap_or_default();
+
+    let pending_cap = PendingCapture {
+        frame: keycraft_platform::CapturedFrame {
+            origin_x: 0,
+            origin_y: 0,
+            width: summary.width,
+            height: summary.height,
+            png_bytes,
+            active_window_rect: None,
+            visible_windows: Vec::new(),
+        },
+        mode: "pin_edit".to_string(),
+        capture_id,
+        edit_pin_id: Some(pin_id),
+    };
+    let metadata = build_capture_metadata(&pending_cap, &shot_cfg);
+
+    if let Ok(mut pending) = state.pending_capture.lock() {
+        *pending = Some(pending_cap);
+    }
+
+    let app_ui = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let position_for_primary = |win: &WebviewWindow| {
+            let (ox, oy, sw, sh) = win
+                .primary_monitor()
+                .ok()
+                .flatten()
+                .map(|m| {
+                    let pos = m.position();
+                    let size = m.size();
+                    (pos.x, pos.y, size.width, size.height)
+                })
+                .unwrap_or((0, 0, 1920, 1080));
+            let _ = win.set_position(PhysicalPosition::new(ox, oy));
+            let _ = win.show();
+            let _ = win.set_size(PhysicalSize::new(sw, sh));
+            let _ = win.set_always_on_top(true);
+            let _ = win.set_focus();
+        };
+
+        if let Some(win) = app_ui.get_webview_window(OVERLAY_LABEL) {
+            position_for_primary(&win);
+            let _ = win.emit("overlay-open", &metadata);
+            let _ = win.eval("window.__kcLoadPending && window.__kcLoadPending()");
+        } else {
+            match create_overlay_window(&app_ui, "overlay.html?mode=pin_edit") {
+                Ok(win) => {
+                    position_for_primary(&win);
+                }
+                Err(e) => {
+                    let st = app_ui.state::<AppState>();
+                    st.overlay_active.store(false, Ordering::Release);
+                    clear_pending_capture(&app_ui);
+                    logger::log_line("ERROR", &e);
+                }
+            }
+        }
+    });
 }
 
 /// Instantly hide the reusable overlay and free the raw BMP frame buffer.
 pub fn close_screenshot_overlay(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    state.overlay_active.store(false, Ordering::Release);
     clear_pending_capture(app);
     let app_ui = app.clone();
     let _ = app.run_on_main_thread(move || {

@@ -107,6 +107,27 @@ pub struct CapturedFrame {
 /// Callback type used to transform selected text in-place via clipboard.
 pub type SelectionTransform<'a> = &'a dyn Fn(&str) -> Option<(String, Option<Language>)>;
 
+/// Opaque handle to a managed native pinned screenshot window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PinWindowHandle(pub isize);
+
+/// User interaction events emitted from an ironclad floating pinned screenshot window.
+#[derive(Debug, Clone)]
+pub enum PinWindowEvent {
+    EditRequested(u64),
+    CopyRequested(u64),
+    TuckToFolder(u64),
+    DeleteRequested(u64),
+    GeometryChanged {
+        id: u64,
+        screen_x: i32,
+        screen_y: i32,
+        scale: f32,
+    },
+}
+
+pub type PinEventCallback = std::sync::Arc<dyn Fn(PinWindowEvent) + Send + Sync>;
+
 /// Unified platform trait implemented by Windows 11 (and future macOS / Linux backends).
 pub trait PlatformBackend: Send + Sync {
     /// Start low-level keyboard/mouse hooks and focus monitoring, returning an event receiver.
@@ -165,6 +186,36 @@ pub trait PlatformBackend: Send + Sync {
 
     /// Open a lightweight native always-on-top floating window displaying a pinned PNG screenshot.
     fn pin_screenshot(&self, png_bytes: Vec<u8>, screen_x: i32, screen_y: i32) -> PlatformResult<()>;
+
+    /// Spawn a managed ironclad always-on-top pinned screenshot window with resize, zoom, menu & edit hooks.
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_managed_pin(
+        &self,
+        _pin_id: u64,
+        _png_bytes: Vec<u8>,
+        _screen_x: i32,
+        _screen_y: i32,
+        _scale: f32,
+        _initially_visible: bool,
+        _on_event: PinEventCallback,
+    ) -> PlatformResult<PinWindowHandle> {
+        Err(PlatformError::UnsupportedPlatform("managed pin window"))
+    }
+
+    /// Replace the live image displayed inside an existing managed pinned screenshot window.
+    fn update_managed_pin(
+        &self,
+        _handle: PinWindowHandle,
+        _png_bytes: Vec<u8>,
+    ) -> PlatformResult<()> {
+        Ok(())
+    }
+
+    /// Show (always-on-top) or hide (tuck to folder) an existing managed pinned screenshot window.
+    fn set_managed_pin_visible(&self, _handle: PinWindowHandle, _visible: bool) {}
+
+    /// Permanently destroy an existing managed pinned screenshot window.
+    fn destroy_managed_pin(&self, _handle: PinWindowHandle) {}
 
     /// Enumerate visible desktop windows for the App Rules picker.
     fn list_running_apps(&self) -> Vec<RunningAppInfo>;
