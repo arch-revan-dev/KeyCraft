@@ -141,6 +141,12 @@
   let panStart = { x: 0, y: 0, panX: 0, panY: 0 };
   let strokeWheelAccum = 0;
   let lastTouchpadScrollAt = 0;
+  let lastWheelAt = 0;
+  let wheelGestureMode: 'none' | 'pan' | 'zoom' = 'none';
+  let rightPress: { x: number; y: number; panX: number; panY: number; dragged: boolean } | null = null;
+  let contextMenu = $state<{ x: number; y: number } | null>(null);
+  const activeTouches = new Map<number, { x: number; y: number }>();
+  let pinchTouchPrev: { dist: number; midX: number; midY: number } | null = null;
 
   let loupeHex = $state('#000000');
   let colorToast = $state<string | null>(null);
@@ -555,6 +561,12 @@
       panMode = false;
       strokeWheelAccum = 0;
       lastTouchpadScrollAt = 0;
+      lastWheelAt = 0;
+      wheelGestureMode = 'none';
+      rightPress = null;
+      contextMenu = null;
+      activeTouches.clear();
+      pinchTouchPrev = null;
       colorToast = null;
       if (colorToastTimer !== null) {
         clearTimeout(colorToastTimer);
@@ -605,6 +617,12 @@
       panMode = false;
       strokeWheelAccum = 0;
       lastTouchpadScrollAt = 0;
+      lastWheelAt = 0;
+      wheelGestureMode = 'none';
+      rightPress = null;
+      contextMenu = null;
+      activeTouches.clear();
+      pinchTouchPrev = null;
       colorToast = null;
       if (colorToastTimer !== null) {
         clearTimeout(colorToastTimer);
@@ -801,7 +819,9 @@
 
       if (e.key === 'Escape') {
         e.preventDefault();
-        if (folderOpen) {
+        if (contextMenu) {
+          contextMenu = null;
+        } else if (folderOpen) {
           folderOpen = false;
         } else {
           screenshotClose();
@@ -910,6 +930,7 @@
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('resize', onResize);
     window.addEventListener('focus', onWindowFocus);
+    window.addEventListener('wheel', onWheel, { passive: false });
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       clearFallbackTimer();
@@ -926,6 +947,7 @@
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('resize', onResize);
       window.removeEventListener('focus', onWindowFocus);
+      window.removeEventListener('wheel', onWheel);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   });
@@ -1239,12 +1261,43 @@
   }
 
   function onPointerDown(e: PointerEvent) {
+    if (contextMenu) {
+      e.preventDefault();
+      contextMenu = null;
+      return;
+    }
     if (folderOpen) {
       folderOpen = false;
     }
 
-    // Middle-click or right-click drag pans smoothly when zoomed in
-    if ((e.button === 1 || e.button === 2) && zoom > 1) {
+    // Multi-touch 2-finger pinch & pan on touchscreens
+    if (e.pointerType === 'touch') {
+      activeTouches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (activeTouches.size === 2) {
+        e.preventDefault();
+        draggingSelection = false;
+        draftItem = null;
+        activeResize = null;
+        const pts = Array.from(activeTouches.values());
+        pinchTouchPrev = {
+          dist: Math.max(1, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y)),
+          midX: (pts[0].x + pts[1].x) / 2,
+          midY: (pts[0].y + pts[1].y) / 2,
+        };
+        return;
+      }
+    }
+
+    // Right-click / two-finger touchpad tap: drag to pan when zoomed, tap to open quick menu
+    if (e.button === 2) {
+      e.preventDefault();
+      rightPress = { x: e.clientX, y: e.clientY, panX, panY, dragged: false };
+      rootEl?.setPointerCapture(e.pointerId);
+      return;
+    }
+
+    // Middle-click drag pans smoothly when zoomed in
+    if (e.button === 1 && zoom > 1) {
       e.preventDefault();
       panning = true;
       panStart = { x: e.clientX, y: e.clientY, panX, panY };
@@ -1388,6 +1441,44 @@
     const sy = e.clientY;
     cursor = { x: sx, y: sy, visible: true };
 
+    if (e.pointerType === 'touch' && activeTouches.has(e.pointerId)) {
+      activeTouches.set(e.pointerId, { x: sx, y: sy });
+      if (activeTouches.size === 2 && pinchTouchPrev) {
+        const pts = Array.from(activeTouches.values());
+        const dist = Math.max(1, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
+        const midX = (pts[0].x + pts[1].x) / 2;
+        const midY = (pts[0].y + pts[1].y) / 2;
+        const factor = Math.max(0.75, Math.min(1.32, dist / pinchTouchPrev.dist));
+        const dx = midX - pinchTouchPrev.midX;
+        const dy = midY - pinchTouchPrev.midY;
+        const nextZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, zoom * factor));
+        const wx = (midX - panX) / zoom;
+        const wy = (midY - panY) / zoom;
+        zoom = nextZoom;
+        const clamped = clampPan(midX - wx * nextZoom + dx, midY - wy * nextZoom + dy, nextZoom);
+        panX = clamped.x;
+        panY = clamped.y;
+        pinchTouchPrev = { dist, midX, midY };
+        scheduleRedraw();
+        return;
+      }
+    }
+
+    if (rightPress) {
+      if (!rightPress.dragged && zoom > 1 && Math.hypot(sx - rightPress.x, sy - rightPress.y) >= 5) {
+        rightPress.dragged = true;
+        panning = true;
+        panStart = { x: rightPress.x, y: rightPress.y, panX: rightPress.panX, panY: rightPress.panY };
+      }
+      if (rightPress.dragged) {
+        const p = clampPan(panStart.panX + (sx - panStart.x), panStart.panY + (sy - panStart.y), zoom);
+        panX = p.x;
+        panY = p.y;
+        scheduleRedraw();
+      }
+      return;
+    }
+
     if (draggingPin) {
       const moved =
         draggingPin.moved || Math.hypot(sx - draggingPin.startX, sy - draggingPin.startY) >= 6;
@@ -1465,6 +1556,29 @@
       rootEl.releasePointerCapture(e.pointerId);
     }
 
+    if (e.pointerType === 'touch') {
+      activeTouches.delete(e.pointerId);
+      if (activeTouches.size < 2) {
+        pinchTouchPrev = null;
+      }
+    }
+
+    if (rightPress) {
+      const rp = rightPress;
+      rightPress = null;
+      if (rp.dragged) {
+        panning = false;
+      } else {
+        const menuW = 224;
+        const menuH = phase === 'annotating' ? 276 : 190;
+        contextMenu = {
+          x: Math.max(8, Math.min(viewportW - menuW - 8, e.clientX)),
+          y: Math.max(8, Math.min(viewportH - menuH - 8, e.clientY)),
+        };
+      }
+      return;
+    }
+
     if (draggingPin) {
       const dp = draggingPin;
       draggingPin = null;
@@ -1533,6 +1647,9 @@
     if (rootEl?.hasPointerCapture(e.pointerId)) {
       rootEl.releasePointerCapture(e.pointerId);
     }
+    activeTouches.delete(e.pointerId);
+    pinchTouchPrev = null;
+    rightPress = null;
     draggingPin = null;
     panning = false;
     draggingText = false;
@@ -1547,7 +1664,16 @@
   }
 
   function onWheel(e: WheelEvent) {
+    // Let the pin folder drawer scroll its thumbnail list natively with two fingers
+    if ((e.target as HTMLElement | null)?.closest('.edge-dock')) {
+      return;
+    }
+
     e.preventDefault();
+    if (contextMenu) {
+      contextMenu = null;
+    }
+
     if (e.shiftKey && phase === 'annotating') {
       strokeWheelAccum += e.deltaY;
       if (Math.abs(strokeWheelAccum) >= 36) {
@@ -1557,11 +1683,11 @@
       return;
     }
 
-    // Precision Touchpad pinch-to-zoom (ctrlKey + small deltaY) or Ctrl+mouse wheel
-    if (e.ctrlKey) {
+    // Precision Touchpad pinch-to-zoom (ctrlKey), Ctrl+wheel, or Alt+2-finger vertical zoom
+    if (e.ctrlKey || e.altKey) {
       const factor =
         Math.abs(e.deltaY) < 48
-          ? Math.max(0.78, Math.min(1.28, Math.exp(-e.deltaY * 0.012)))
+          ? Math.max(0.75, Math.min(1.32, Math.exp(-e.deltaY * 0.016)))
           : e.deltaY < 0
             ? 1.2
             : 1 / 1.2;
@@ -1583,8 +1709,19 @@
       now - lastTouchpadScrollAt < 220;
 
     if (isTouchpadScroll) {
+      if (now - lastWheelAt > 260) {
+        // New two-finger gesture: at 100% zoom, vertical two-finger swipe zooms right in;
+        // when already zoomed (>100%), two-finger swipe smoothly pans in all directions.
+        wheelGestureMode =
+          zoom <= 1.001 && absY >= absX * 1.35 && e.deltaY < 0 ? 'zoom' : 'pan';
+      }
       lastTouchpadScrollAt = now;
-      if (zoom > 1) {
+      lastWheelAt = now;
+
+      if (wheelGestureMode === 'zoom') {
+        const factor = Math.max(0.78, Math.min(1.28, Math.exp(-e.deltaY * 0.0085)));
+        zoomBy(factor, e.clientX, e.clientY);
+      } else if (zoom > 1) {
         const clamped = clampPan(panX - e.deltaX, panY - e.deltaY, zoom);
         panX = clamped.x;
         panY = clamped.y;
@@ -1939,7 +2076,6 @@
   onpointermove={onPointerMove}
   onpointerup={onPointerUp}
   onpointercancel={onPointerCancel}
-  onwheel={onWheel}
   oncontextmenu={(e) => e.preventDefault()}
 >
   <canvas bind:this={canvasEl} class="stage"></canvas>
@@ -1980,8 +2116,8 @@
     <div class="hint-pill">
       <span>Выделите область</span>
       <span class="hint-sep"></span>
-      <kbd>Щипок / Колёсико</kbd>
-      <span>зум</span>
+      <kbd>2 пальца</kbd>
+      <span>зум / перемещение / меню</span>
       {#if meta?.show_magnifier}
         <span class="hint-sep"></span>
         <kbd>C</kbd>
@@ -2020,7 +2156,7 @@
       type="button"
       class="zoom-pct mono tabular"
       class:zoomed={zoom > 1}
-      title={zoom > 1 ? 'Сбросить масштаб до 100% (Ctrl+0) · ПКМ / СКМ / Space — перемещение' : 'Масштаб 100% · Колёсико мыши или + / − для зума'}
+      title={zoom > 1 ? 'Сбросить масштаб до 100% (Ctrl+0) · 2 пальца / Рука / Space — перемещение · Щипок / Alt+2 пальца — зум' : 'Масштаб 100% · Щипок, 2 пальца вверх или колёсико — приблизить'}
       onclick={resetZoom}
     >
       {zoomPercent}%
@@ -2339,22 +2475,304 @@
       </div>
     {/key}
   {/if}
+  {#if contextMenu}
+    <div
+      class="ctx-menu"
+      role="menu"
+      tabindex="-1"
+      style={`left:${contextMenu.x}px;top:${contextMenu.y}px`}
+      onpointerdown={(e) => e.stopPropagation()}
+    >
+      {#if phase === 'annotating' && selection}
+        {#if isPinEditMode}
+          <button
+            type="button"
+            class="ctx-item primary"
+            role="menuitem"
+            onclick={() => {
+              contextMenu = null;
+              void handleSaveEditedPin();
+            }}
+          >
+            <Check size={13} strokeWidth={2} />
+            <span>Сохранить закреп</span>
+            <kbd>Enter</kbd>
+          </button>
+        {:else}
+          <button
+            type="button"
+            class="ctx-item primary"
+            role="menuitem"
+            onclick={() => {
+              contextMenu = null;
+              void handleCopy();
+            }}
+          >
+            <Copy size={13} strokeWidth={1.7} />
+            <span>Копировать</span>
+            <kbd>Enter</kbd>
+          </button>
+          <button
+            type="button"
+            class="ctx-item"
+            role="menuitem"
+            onclick={() => {
+              contextMenu = null;
+              void handleSave();
+            }}
+          >
+            <Save size={13} strokeWidth={1.7} />
+            <span>Сохранить в файл</span>
+            <kbd>Ctrl+S</kbd>
+          </button>
+          <button
+            type="button"
+            class="ctx-item"
+            role="menuitem"
+            onclick={() => {
+              contextMenu = null;
+              void handlePin('pin_close');
+            }}
+          >
+            <Pin size={13} strokeWidth={1.7} />
+            <span>Закрепить на экране</span>
+          </button>
+          <button
+            type="button"
+            class="ctx-item"
+            role="menuitem"
+            onclick={() => {
+              contextMenu = null;
+              void handlePin('pin_more');
+            }}
+          >
+            <Layers size={13} strokeWidth={1.7} />
+            <span>Закрепить и выделить ещё</span>
+          </button>
+        {/if}
+
+        <div class="ctx-sep"></div>
+
+        {#if annotations.length > 0}
+          <button
+            type="button"
+            class="ctx-item"
+            role="menuitem"
+            onclick={() => {
+              contextMenu = null;
+              undo();
+            }}
+          >
+            <Undo2 size={13} strokeWidth={1.7} />
+            <span>Отменить штрих</span>
+            <kbd>Ctrl+Z</kbd>
+          </button>
+        {/if}
+        {#if zoom > 1}
+          <button
+            type="button"
+            class="ctx-item"
+            role="menuitem"
+            onclick={() => {
+              contextMenu = null;
+              resetZoom();
+            }}
+          >
+            <ZoomOut size={13} strokeWidth={1.7} />
+            <span>Сбросить масштаб (100%)</span>
+          </button>
+        {/if}
+        {#if !isPinEditMode}
+          <button
+            type="button"
+            class="ctx-item"
+            role="menuitem"
+            onclick={() => {
+              contextMenu = null;
+              restartSelection();
+            }}
+          >
+            <Crop size={13} strokeWidth={1.7} />
+            <span>Выделить заново</span>
+          </button>
+        {/if}
+      {:else}
+        {#if meta?.show_magnifier}
+          <button
+            type="button"
+            class="ctx-item"
+            role="menuitem"
+            onclick={() => {
+              contextMenu = null;
+              void copyLoupeColor();
+            }}
+          >
+            <span class="ctx-swatch" style={`background:${loupeHex}`}></span>
+            <span>Скопировать цвет <span class="mono">{loupeHex}</span></span>
+            <kbd>C</kbd>
+          </button>
+        {/if}
+        <button
+          type="button"
+          class="ctx-item"
+          role="menuitem"
+          onclick={() => {
+            contextMenu = null;
+            selection = { x: 0, y: 0, w: viewportW, h: viewportH };
+            phase = 'annotating';
+            redraw();
+          }}
+        >
+          <Crop size={13} strokeWidth={1.7} />
+          <span>Выделить весь экран</span>
+          <kbd>Ctrl+A</kbd>
+        </button>
+        {#if zoom > 1}
+          <button
+            type="button"
+            class="ctx-item"
+            role="menuitem"
+            onclick={() => {
+              contextMenu = null;
+              resetZoom();
+            }}
+          >
+            <ZoomOut size={13} strokeWidth={1.7} />
+            <span>Сбросить масштаб (100%)</span>
+          </button>
+        {/if}
+        <button
+          type="button"
+          class="ctx-item"
+          role="menuitem"
+          onclick={() => {
+            contextMenu = null;
+            folderOpen = true;
+          }}
+        >
+          <Pin size={13} strokeWidth={1.7} />
+          <span>Папочка закрепов ({pins.length})</span>
+        </button>
+        <div class="ctx-sep"></div>
+      {/if}
+
+      <button
+        type="button"
+        class="ctx-item danger"
+        role="menuitem"
+        onclick={() => {
+          contextMenu = null;
+          void screenshotClose();
+        }}
+      >
+        <X size={13} strokeWidth={1.8} />
+        <span>Закрыть</span>
+        <kbd>Esc</kbd>
+      </button>
+    </div>
+  {/if}
 </div>
 
 <style>
+  :global(html),
+  :global(body) {
+    touch-action: none;
+    overscroll-behavior: none;
+  }
+
   .overlay-root {
     position: fixed;
     inset: 0;
     user-select: none;
     overflow: hidden;
+    touch-action: none;
+    overscroll-behavior: none;
   }
 
   .stage {
     display: block;
     width: 100%;
     height: 100%;
+    touch-action: none;
     image-rendering: -webkit-optimize-contrast;
     image-rendering: crisp-edges;
+  }
+
+  .ctx-menu {
+    position: fixed;
+    z-index: 60;
+    min-width: 216px;
+    padding: 5px;
+    border-radius: 10px;
+    background: rgba(20, 20, 26, 0.96);
+    backdrop-filter: blur(14px);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    cursor: default;
+  }
+
+  .ctx-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    padding: 7px 9px;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: #e4e4e7;
+    font-size: 12px;
+    font-weight: 500;
+    text-align: left;
+    cursor: pointer;
+    transition: background-color 90ms ease, color 90ms ease;
+  }
+
+  .ctx-item:hover {
+    background: rgba(255, 255, 255, 0.1);
+    color: #ffffff;
+  }
+
+  .ctx-item.primary {
+    color: #93c5fd;
+  }
+
+  .ctx-item.primary:hover {
+    background: rgba(59, 130, 246, 0.24);
+    color: #dbeafe;
+  }
+
+  .ctx-item.danger:hover {
+    background: rgba(220, 38, 38, 0.24);
+    color: #fecaca;
+  }
+
+  .ctx-item kbd {
+    margin-left: auto;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    font-family: var(--font-mono, monospace);
+    font-size: 10px;
+    color: #a1a1aa;
+  }
+
+  .ctx-sep {
+    height: 1px;
+    margin: 4px 6px;
+    background: rgba(255, 255, 255, 0.1);
+  }
+
+  .ctx-swatch {
+    width: 12px;
+    height: 12px;
+    border-radius: 3px;
+    border: 1px solid rgba(255, 255, 255, 0.35);
+    flex-shrink: 0;
   }
 
   .hint-pill {

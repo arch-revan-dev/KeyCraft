@@ -119,6 +119,7 @@ fn create_overlay_window(app: &AppHandle, url: &str) -> Result<WebviewWindow, St
         .skip_taskbar(true)
         .resizable(false)
         .shadow(false)
+        .zoom_hotkeys_enabled(false)
         .build()
         .map_err(|e| format!("failed to create screenshot overlay: {e}"))?;
     attach_overlay_handlers(app, &win);

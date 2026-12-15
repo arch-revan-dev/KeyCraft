@@ -61,7 +61,7 @@ pub fn set_overlay_suppress_pins(suppressed: bool) {
 }
 
 const FRAME_PAD: i32 = 2;
-const RESIZE_GRAB_PX: i32 = 8;
+const RESIZE_GRAB_PX: i32 = 10;
 const MIN_CONTENT_PX: i32 = 72;
 const MAX_CONTENT_PX: i32 = 2400;
 const MIN_SCALE: f32 = 0.2;
@@ -551,11 +551,13 @@ unsafe extern "system" fn pin_wnd_proc(
         WM_MOUSEWHEEL => {
             if !ptr.is_null() {
                 let state = &mut *ptr;
+                let is_pinch = (wparam.0 & 0x0008) != 0; // MK_CONTROL (Precision Touchpad pinch)
                 let delta = (((wparam.0 >> 16) as i16) as f32 / 120.0).clamp(-2.5, 2.5);
+                let base = if is_pinch { 1.25_f32 } else { 1.12_f32 };
                 let factor = if delta >= 0.0 {
-                    1.1_f32.powf(delta)
+                    base.powf(delta)
                 } else {
-                    1.0 / 1.1_f32.powf(-delta)
+                    1.0 / base.powf(-delta)
                 };
                 apply_scale(hwnd, state, state.scale * factor, true, true);
             }
