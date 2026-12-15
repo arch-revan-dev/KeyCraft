@@ -95,7 +95,7 @@
   function activationLabel(act: SnippetActivation): string {
     switch (act) {
       case 'space':
-        return 'Space';
+        return 'Пробел';
       case 'tab':
         return 'Tab';
       case 'instant':
@@ -115,7 +115,7 @@
     >
       <div class="form-grid">
         <label class="field">
-          <span class="field-label">Триггеры (через пробел)</span>
+          <span class="field-label">Сокращения (через пробел)</span>
           <input
             type="text"
             bind:value={triggersRaw}
@@ -125,7 +125,7 @@
         </label>
         <label class="field">
           <span class="field-label">Замена</span>
-          <input type="text" bind:value={replacement} placeholder="admin@company.local" />
+          <input type="text" bind:value={replacement} placeholder="hello@example.com" />
         </label>
       </div>
 
@@ -133,7 +133,7 @@
         <div class="form-opts">
           <SegmentedControl
             options={[
-              { value: 'space', label: 'По Space' },
+              { value: 'space', label: 'По пробелу' },
               { value: 'tab', label: 'По Tab' },
               { value: 'instant', label: 'Мгновенно' },
             ]}
@@ -157,7 +157,7 @@
     {#if config.snippets.length === 0}
       <EmptyState
         title="Список автоподмен пуст"
-        description="Создайте короткие триггеры для типографских знаков, email-адресов или часто повторяемых фраз."
+        description="Добавьте короткие сокращения для частых фраз, адресов и символов вроде —, ₽ или «»."
       >
         {#snippet icon()}
           <Replace size={16} strokeWidth={1.5} />
@@ -176,7 +176,7 @@
             >
               <div class="form-grid">
                 <label class="field">
-                  <span class="field-label">Триггеры (через пробел)</span>
+                  <span class="field-label">Сокращения (через пробел)</span>
                   <input
                     type="text"
                     bind:value={editTriggersRaw}
@@ -201,7 +201,7 @@
                 <div class="form-opts">
                   <SegmentedControl
                     options={[
-                      { value: 'space', label: 'По Space' },
+                      { value: 'space', label: 'По пробелу' },
                       { value: 'tab', label: 'По Tab' },
                       { value: 'instant', label: 'Мгновенно' },
                     ]}
@@ -249,7 +249,7 @@
               <div class="snip-actions">
                 <Toggle
                   checked={snip.enabled}
-                  ariaLabel={`Включить сниппет ${snip.triggers.join(' ')}`}
+                  ariaLabel={`Включить автоподмену ${snip.triggers.join(' ')}`}
                   onchange={(v) => updateSnippet(snip.id, (s) => (s.enabled = v))}
                 />
                 <button

@@ -67,7 +67,7 @@
       const text = await file.text();
       const parsed = JSON.parse(text) as unknown;
       if (!Array.isArray(parsed)) {
-        statusMessage = 'Ожидается JSON-массив слов';
+        statusMessage = 'Неверный формат файла словаря';
         return;
       }
       const next = cloneConfig(config);
@@ -92,7 +92,7 @@
       onupdate(next);
       statusMessage = `Импортировано слов: ${added}`;
     } catch {
-      statusMessage = 'Не удалось прочитать JSON-файл словаря';
+      statusMessage = 'Не удалось прочитать файл словаря';
     } finally {
       input.value = '';
     }
@@ -111,7 +111,7 @@
       <input
         type="text"
         bind:value={newWord}
-        placeholder="Добавить термин, англицизм или аббревиатуру…"
+        placeholder="Введите слово, имя или аббревиатуру…"
         class="add-input"
       />
       <button type="submit" class="btn btn-primary">
@@ -121,11 +121,11 @@
     </form>
 
     <div class="toolbar-actions">
-      <button type="button" class="btn" onclick={exportDict} title="Экспорт словаря в JSON">
+      <button type="button" class="btn" onclick={exportDict} title="Сохранить словарь в файл">
         <Download size={13} strokeWidth={1.5} />
         Экспорт
       </button>
-      <button type="button" class="btn" onclick={() => fileInput?.click()} title="Импорт словаря из JSON">
+      <button type="button" class="btn" onclick={() => fileInput?.click()} title="Загрузить словарь из файла">
         <Upload size={13} strokeWidth={1.5} />
         Импорт
       </button>
@@ -152,7 +152,7 @@
       options={[
         { value: 'all', label: `Все (${config.dictionary.length})` },
         { value: 'manual', label: 'Вручную' },
-        { value: 'auto_learned', label: 'Автообучение' },
+        { value: 'auto_learned', label: 'Запомнено' },
       ]}
       bind:value={filter}
     />
@@ -161,9 +161,9 @@
   <SettingGroup>
     {#if filteredWords.length === 0}
       <EmptyState
-        title={config.dictionary.length === 0 ? 'Пользовательский словарь пуст' : 'Ничего не найдено'}
+        title={config.dictionary.length === 0 ? 'Словарь пока пуст' : 'Ничего не найдено'}
         description={config.dictionary.length === 0
-          ? 'Добавьте профессиональные термины, бренды или сленг — KeyCraft защитит их от автопереключения и будет учитывать при конвертации.'
+          ? 'Добавьте слова, имена или сокращения, которые KeyCraft не должен автоматически менять при вводе.'
           : 'Измените поисковый запрос или переключите фильтр.'}
       >
         {#snippet icon()}
@@ -191,7 +191,7 @@
             <div class="word-left">
               <span class="word-text mono">{entry.word}</span>
               <span class="badge" class:badge-accent={entry.source === 'auto_learned'}>
-                {entry.source === 'auto_learned' ? 'Автообучение' : 'Вручную'}
+                {entry.source === 'auto_learned' ? 'Запомнено' : 'Вручную'}
               </span>
             </div>
             <button

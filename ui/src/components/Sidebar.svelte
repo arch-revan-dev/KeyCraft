@@ -28,7 +28,7 @@
     { id: 'apps', label: 'Приложения', icon: AppWindow },
     { id: 'screenshot', label: 'Скриншотер', icon: Camera },
     { id: 'hotkeys', label: 'Горячие клавиши', icon: Keyboard },
-    { id: 'system', label: 'Тест-драйв и система', icon: SlidersHorizontal },
+    { id: 'system', label: 'Система', icon: SlidersHorizontal },
   ];
 </script>
 

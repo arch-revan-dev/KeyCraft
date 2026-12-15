@@ -58,12 +58,12 @@
     </SettingRow>
 
     <SettingRow
-      title="Постфактум-замена одиночного спецсимвола"
+      title="Замена последнего спецсимвола"
       description={'Меняет последний введённый символ на парный из другой раскладки: № ↔ #, " ↔ @, ; ↔ $'}
     >
       <Toggle
         checked={config.layout.single_symbol_swap}
-        ariaLabel="Постфактум-замена одиночного спецсимвола"
+        ariaLabel="Замена последнего спецсимвола"
         onchange={(v) => patch((c) => (c.layout.single_symbol_swap = v))}
       />
     </SettingRow>
@@ -71,12 +71,12 @@
 
   <SettingGroup title="Исправление опечаток">
     <SettingRow
-      title="Исправлять очевидные опечатки (DL = 1)"
-      description="Перестановка, пропуск, лишняя буква или промах по соседней клавише при однозначном совпадении"
+      title="Исправлять опечатки автоматически"
+      description="Поправляет перестановку, пропуск, лишнюю букву или промах по соседней клавише"
     >
       <Toggle
         checked={config.typos.enabled}
-        ariaLabel="Исправлять очевидные опечатки"
+        ariaLabel="Исправлять опечатки автоматически"
         onchange={(v) => patch((c) => (c.typos.enabled = v))}
       />
     </SettingRow>
@@ -97,7 +97,7 @@
     </SettingRow>
   </SettingGroup>
 
-  <SettingGroup title="Отмена и локальное автообучение">
+  <SettingGroup title="Отмена и запоминание слов">
     <SettingRow
       title="Отмена последнего исправления"
       description="Возвращает исходное слово и прежнюю раскладку одним нажатием"
@@ -122,19 +122,19 @@
     </SettingRow>
 
     <SettingRow
-      title="Добавлять отменённые слова в белый список"
-      description="Если вы несколько раз отменили исправление одного слова, оно защищается автоматически"
+      title="Запоминать отменённые слова"
+      description="Если вы несколько раз отменили исправление одного слова, оно больше не будет меняться"
     >
       <Toggle
         checked={config.layout.auto_learn_enabled}
-        ariaLabel="Добавлять отменённые слова в белый список"
+        ariaLabel="Запоминать отменённые слова"
         onchange={(v) => patch((c) => (c.layout.auto_learn_enabled = v))}
       />
     </SettingRow>
 
     <SettingRow
-      title="Порог отмен для запоминания"
-      description="Количество отмен одного слова перед добавлением в пользовательский словарь"
+      title="Сколько отмен нужно для запоминания"
+      description="После скольких отмен слово автоматически добавляется в словарь"
     >
       <SegmentedControl
         options={[

@@ -57,7 +57,7 @@
 
     <SettingRow
       title="Отменить последнее автопереключение"
-      description="Поддерживается одиночное нажатие Left Alt или клавиша Esc"
+      description="Можно назначить Esc или одиночное нажатие Left Alt"
     >
       <KeyRecorder
         value={config.hotkeys.undo_last_action}
@@ -92,7 +92,7 @@
 
     <SettingRow
       title="Добавить выделенное слово в словарь"
-      description="Защищает выделенный термин от автопереключения в любом приложении"
+      description="Запоминает выделенное слово, чтобы оно больше не переводилось"
     >
       <KeyRecorder
         value={config.hotkeys.add_to_dictionary}
@@ -103,7 +103,7 @@
   </SettingGroup>
 
   <SettingGroup title="Скриншотер">
-    <SettingRow title="Скриншот области" description="Открывает оверлей выделения и аннотаций">
+    <SettingRow title="Скриншот области" description="Выделение области экрана с редактором и закреплением">
       <KeyRecorder
         value={config.hotkeys.screenshot_region}
         defaultValue={DEFAULTS.screenshot_region}

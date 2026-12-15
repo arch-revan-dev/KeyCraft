@@ -56,10 +56,10 @@
 </script>
 
 <div class="view-stack">
-  <SettingGroup title="Модуль скриншотера">
+  <SettingGroup title="Скриншотер">
     <SettingRow
       title="Включить встроенный скриншотер"
-      description="Отключите, чтобы KeyCraft не перехватывал PrintScreen и не конфликтовал с Ножницами Windows"
+      description="Отключите, если хотите пользоваться стандартными Ножницами Windows"
     >
       <Toggle
         checked={config.screenshot.enabled}
@@ -69,14 +69,14 @@
     </SettingRow>
 
     <SettingRow
-      title="Отключить перехват PrintScreen в Ножницах Windows 11"
-      description="Снимает системную привязку «Клавиша Print Screen для открытия Ножниц» — убирает задержку от запуска Ножниц"
+      title="Передать клавишу PrintScreen в KeyCraft"
+      description="Отключает системный запуск Ножниц Windows по PrintScreen — скриншотер открывается мгновенно"
     >
       <div class="win-prtsc-controls">
         <button
           type="button"
           class="btn btn-ghost"
-          title="Открыть «Специальные возможности → Клавиатура» в Параметрах Windows"
+          title="Открыть настройки клавиатуры в Параметрах Windows"
           onclick={() => openWindowsKeyboardSettings()}
         >
           <ExternalLink size={13} strokeWidth={1.5} />
@@ -84,7 +84,7 @@
         </button>
         <Toggle
           checked={!osSnippingEnabled}
-          ariaLabel="Отключить перехват PrintScreen в Ножницах Windows 11"
+          ariaLabel="Передать клавишу PrintScreen в KeyCraft"
           onchange={toggleWindowsPrtScOverride}
         />
       </div>
@@ -93,7 +93,7 @@
 
   {#if config.screenshot.enabled && osSnippingEnabled}
     <div class="inline-warn">
-      В Windows 11 включена системная привязка PrintScreen к Ножницам — из-за этого Windows сначала запускает Ножницы, а KeyCraft их перехватывает с задержкой. Переключите тумблер выше (или отключите «Использовать клавишу Print Screen для открытия записи экрана» через кнопку «Параметры Windows»), чтобы скриншотер открывался мгновенно.
+      В Windows сейчас включён запуск Ножниц по PrintScreen, из-за чего скриншотер открывается с задержкой. Включите переключатель выше для мгновенного отклика.
     </div>
   {:else if osToggleHint}
     <div class="inline-ok">{osToggleHint}</div>
@@ -115,30 +115,30 @@
     </button>
   </div>
 
-  <SettingGroup title="Захват и аннотации">
+  <SettingGroup title="Редактор и аннотации">
     <SettingRow
-      title="Лупа-прицел по пикселям"
-      description="Показывает увеличенный фрагмент под курсором и размеры выделения W × H"
+      title="Лупа под курсором"
+      description="Показывает увеличенный участок и точный размер области выделения"
     >
       <Toggle
         checked={config.screenshot.show_magnifier}
-        ariaLabel="Лупа-прицел по пикселям"
+        ariaLabel="Лупа под курсором"
         onchange={(v) => patch((c) => (c.screenshot.show_magnifier = v))}
       />
     </SettingRow>
 
     <SettingRow
-      title="Копировать в буфер после сохранения PNG"
-      description="При сохранении файла через Ctrl+S изображение также помещается в буфер обмена"
+      title="Копировать в буфер при сохранении"
+      description="При сохранении файла через Ctrl+S снимок также копируется в буфер обмена"
     >
       <Toggle
         checked={config.screenshot.copy_after_save}
-        ariaLabel="Копировать в буфер после сохранения PNG"
+        ariaLabel="Копировать в буфер при сохранении"
         onchange={(v) => patch((c) => (c.screenshot.copy_after_save = v))}
       />
     </SettingRow>
 
-    <SettingRow title="Цвет аннотаций по умолчанию" description="8 контрастных студийных цветов для кисти, стрелок, маркера и текста">
+    <SettingRow title="Цвет по умолчанию" description="Используется для кисти, стрелок, маркера и текста">
       <div class="swatches">
         {#each PALETTE as color}
           <button
@@ -170,7 +170,7 @@
   <SettingGroup title="Сохранение файлов">
     <SettingRow
       title="Формат сохранения"
-      description="PNG сохраняет пиксели 1:1 без потерь (чёткий текст и UI); JPEG 95% даёт меньший размер файла"
+      description="PNG — максимальная чёткость текста и интерфейса; JPEG — меньший размер файла"
     >
       <SegmentedControl
         options={[
@@ -196,7 +196,7 @@
       />
     </SettingRow>
 
-    <SettingRow title="Шаблон имени файла" description="Поддерживаются директивы даты strftime (%Y, %m, %d, %H, %M, %S)">
+    <SettingRow title="Шаблон имени файла" description="Формат даты: %Y (год), %m (месяц), %d (день), %H, %M, %S">
       <input
         type="text"
         class="dir-input mono"
@@ -208,21 +208,21 @@
   </SettingGroup>
 
   <SettingGroup title="Горячие клавиши скриншотера">
-    <SettingRow title="Захват области" description="При включённом скриншотере PrintScreen перехватывается вместо Ножниц Windows">
+    <SettingRow title="Скриншот области" description="Выделение области экрана с редактором и закреплением">
       <KeyRecorder
         value={config.hotkeys.screenshot_region}
         defaultValue={DEFAULT_HOTKEYS.screenshot_region}
         onchange={(v) => patch((c) => (c.hotkeys.screenshot_region = v))}
       />
     </SettingRow>
-    <SettingRow title="Захват активного окна" description="Автоматическое выделение границ окна без невидимой тени Windows">
+    <SettingRow title="Скриншот активного окна" description="Автоматическое выделение границ текущего окна">
       <KeyRecorder
         value={config.hotkeys.screenshot_window}
         defaultValue={DEFAULT_HOTKEYS.screenshot_window}
         onchange={(v) => patch((c) => (c.hotkeys.screenshot_window = v))}
       />
     </SettingRow>
-    <SettingRow title="Захват всего экрана" description="Полный снимок виртуального рабочего стола">
+    <SettingRow title="Скриншот всего экрана" description="Полный снимок всех подключённых мониторов">
       <KeyRecorder
         value={config.hotkeys.screenshot_fullscreen}
         defaultValue={DEFAULT_HOTKEYS.screenshot_fullscreen}

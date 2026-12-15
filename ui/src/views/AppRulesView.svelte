@@ -71,7 +71,7 @@
       <input
         type="text"
         bind:value={manualProc}
-        placeholder="Имя процесса, например: Telegram.exe"
+        placeholder="Программа, например: Telegram.exe"
         class="add-input mono"
       />
       <button type="submit" class="btn btn-primary" disabled={!manualProc.trim()}>
@@ -116,7 +116,7 @@
     {#if config.app_rules.length === 0}
       <EmptyState
         title="Правила для приложений не заданы"
-        description="Добавьте терминал, IDE или мессенджер, чтобы отключить автоподмены или фиксировать стартовую раскладку."
+        description="Добавьте нужную программу, чтобы отключить автозамены или задать раскладку при переключении на неё."
       >
         {#snippet icon()}
           <AppWindow size={16} strokeWidth={1.5} />
@@ -198,7 +198,7 @@
                 onclick={() =>
                   patchRule(rule.process_name, (r) => (r.disable_snippets = !r.disable_snippets))}
               >
-                Без сниппетов
+                Без автоподмен
               </button>
               <button
                 type="button"

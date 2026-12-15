@@ -232,7 +232,7 @@
       onupdate(loaded);
       importStatus = 'Настройки успешно импортированы';
     } catch (err) {
-      importStatus = err instanceof Error ? err.message : 'Ошибка импорта JSON';
+      importStatus = err instanceof Error ? err.message : 'Не удалось загрузить файл настроек';
     } finally {
       input.value = '';
     }
@@ -293,45 +293,8 @@
 </script>
 
 <div class="view-stack">
-  <SettingGroup title="Песочница «Тест-драйв»">
-    <div class="sandbox-wrap">
-      <div class="sandbox-head">
-        <span class="sandbox-hint">
-          Попробуйте ввести <code class="mono">ghbdtn</code>, <code class="mono">дуеэы</code>,
-          <code class="mono">привте</code> или <code class="mono">---</code> и нажать <kbd class="kbd">Space</kbd>
-        </span>
-        <div class="sandbox-tools">
-          <span class="badge mono">{sandboxLayout.toUpperCase()}</span>
-          <button type="button" class="btn btn-ghost" onclick={clearSandbox}>
-            <Eraser size={13} strokeWidth={1.5} />
-            Очистить
-          </button>
-        </div>
-      </div>
-
-      <textarea
-        bind:value={sandboxText}
-        onkeydown={handleSandboxKeyDown}
-        rows={3}
-        class="sandbox-input"
-        placeholder="Напечатайте текст здесь, чтобы проверить раскладку, опечатки и автоподмены…"
-      ></textarea>
-
-      {#if trace.length > 0}
-        <div class="trace-list">
-          {#each trace as item (item.id)}
-            <div class="trace-row">
-              <span class="trace-summary">{item.summary}</span>
-              <span class="trace-lat mono tabular">{item.latency}</span>
-            </div>
-          {/each}
-        </div>
-      {/if}
-    </div>
-  </SettingGroup>
-
-  <SettingGroup title="Оформление и индикация">
-    <SettingRow title="Тема интерфейса" description="Синхронизация с темой Windows 11 или ручной выбор">
+  <SettingGroup title="Оформление и запуск">
+    <SettingRow title="Тема интерфейса" description="Подстраивается под тему Windows или выбирается вручную">
       <SegmentedControl
         options={[
           { value: 'system' as ThemeMode, label: 'Система' },
@@ -344,17 +307,17 @@
     </SettingRow>
 
     <SettingRow
-      title="Бейдж раскладки у каретки"
-      description="Показывает миниатюрный индикатор RU / EN рядом с курсором на 700 мс при смене языка"
+      title="Индикатор раскладки у курсора"
+      description="Показывает небольшой значок RU / EN рядом с курсором при смене языка"
     >
       <Toggle
         checked={config.system.show_caret_badge}
-        ariaLabel="Бейдж раскладки у каретки"
+        ariaLabel="Индикатор раскладки у курсора"
         onchange={(v) => patch((c) => (c.system.show_caret_badge = v))}
       />
     </SettingRow>
 
-    <SettingRow title="Запускать вместе с Windows" description="Фоновый запуск в системном трее без открытия окна настроек">
+    <SettingRow title="Запускать вместе с Windows" description="Тихий запуск в трее без открытия окна настроек">
       <Toggle
         checked={config.system.autostart}
         ariaLabel="Запускать вместе с Windows"
@@ -363,21 +326,21 @@
     </SettingRow>
   </SettingGroup>
 
-  <SettingGroup title="Обновления с GitHub">
+  <SettingGroup title="Обновления">
     <SettingRow
-      title="Автоматически обновлять с GitHub"
-      description="Проверяет GitHub Releases в фоне, сверяет контрольную сумму SHA-256 и устанавливает новую версию без ручного скачивания"
+      title="Автоматически проверять обновления"
+      description="Проверяет выход новых версий и позволяет обновиться в один клик"
     >
       <Toggle
         checked={config.system.auto_update}
-        ariaLabel="Автоматически обновлять с GitHub"
+        ariaLabel="Автоматически проверять обновления"
         onchange={(v) => patch((c) => (c.system.auto_update = v))}
       />
     </SettingRow>
 
     <SettingRow
-      title={`Версия KeyCraft: v${status?.version ?? updateInfo?.current_version ?? '0.1.25'}`}
-      description={updateInfo?.message ?? 'Обновления загружаются напрямую с GitHub Releases с проверкой SHA-256'}
+      title={`Текущая версия: v${status?.version ?? updateInfo?.current_version ?? '0.1.25'}`}
+      description={updateInfo?.message ?? 'Нажмите «Проверить», чтобы узнать о выходе новой версии'}
     >
       <div class="row-btns">
         <button type="button" class="btn" disabled={updateBusy} onclick={handleCheckUpdate}>
@@ -394,19 +357,19 @@
     </SettingRow>
   </SettingGroup>
 
-  <SettingGroup title="Конфигурация и словарный индекс">
+  <SettingGroup title="Резервная копия настроек">
     <SettingRow
-      title="Экспорт и импорт всех настроек"
-      description="Сохраняет параметры, словарь, сниппеты и правила приложений в один локальный JSON-файл"
+      title="Перенос и сброс настроек"
+      description="Сохраняет параметры, словарь, автоподмены и правила программ в один файл"
     >
       <div class="row-btns">
         <button type="button" class="btn" onclick={handleExportAll}>
           <Download size={13} strokeWidth={1.5} />
-          Экспорт JSON
+          Сохранить
         </button>
         <button type="button" class="btn" onclick={() => fileInput?.click()}>
           <Upload size={13} strokeWidth={1.5} />
-          Импорт JSON
+          Загрузить
         </button>
         <button type="button" class="btn btn-danger" onclick={handleResetDefaults}>
           <RotateCcw size={13} strokeWidth={1.5} />
@@ -424,14 +387,46 @@
 
     <div class="meta-strip">
       <span class="tabular">
-        Словарь FST: {status?.ru_dict_size.toLocaleString('ru-RU') ?? '50 000'} RU ·
-        {status?.en_dict_size.toLocaleString('ru-RU') ?? '50 000'} EN
+        Встроенный словарь: {status?.ru_dict_size.toLocaleString('ru-RU') ?? '50 000'} RU ·
+        {status?.en_dict_size.toLocaleString('ru-RU') ?? '50 000'} EN слов
       </span>
-      <span>
-        {config.system.auto_update
-          ? 'Автообновление: GitHub Releases (SHA-256)'
-          : 'Автообновление: отключено'}
-      </span>
+    </div>
+  </SettingGroup>
+
+  <SettingGroup title="Проверка набора">
+    <div class="sandbox-wrap">
+      <div class="sandbox-head">
+        <span class="sandbox-hint">
+          Попробуйте ввести <code class="mono">ghbdtn</code>, <code class="mono">дуеэы</code>,
+          <code class="mono">привте</code> или <code class="mono">---</code> и нажмите пробел
+        </span>
+        <div class="sandbox-tools">
+          <span class="badge mono">{sandboxLayout.toUpperCase()}</span>
+          <button type="button" class="btn btn-ghost" onclick={clearSandbox}>
+            <Eraser size={13} strokeWidth={1.5} />
+            Очистить
+          </button>
+        </div>
+      </div>
+
+      <textarea
+        bind:value={sandboxText}
+        onkeydown={handleSandboxKeyDown}
+        rows={3}
+        class="sandbox-input"
+        placeholder="Напечатайте здесь, чтобы проверить переключение раскладки, опечатки и автоподмены…"
+      ></textarea>
+
+      {#if trace.length > 0}
+        <div class="trace-list">
+          {#each trace as item (item.id)}
+            <div class="trace-row">
+              <span class="trace-summary">{item.summary}</span>
+              <span class="trace-lat mono tabular">{item.latency}</span>
+            </div>
+          {/each}
+        </div>
+      {/if}
     </div>
   </SettingGroup>
 
