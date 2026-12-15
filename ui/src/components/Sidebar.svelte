@@ -60,7 +60,7 @@
   </nav>
 
   <div class="sidebar-footer">
-    <span class="footer-meta">v0.1.25 · Офлайн</span>
+    <span class="footer-meta">v0.1.25</span>
   </div>
 </aside>
 

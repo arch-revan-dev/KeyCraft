@@ -1,5 +1,5 @@
 //! Single-step Undo history for automatic corrections and deterministic
-//! auto-learning (no AI: cancelling the same word N times protects it in the user dictionary).
+//! auto-learning (cancelling the same word N times protects it in the user dictionary).
 
 use std::collections::HashMap;
 

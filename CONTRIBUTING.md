@@ -1,28 +1,29 @@
 # Участие в разработке KeyCraft
 
-Благодарим за интерес к KeyCraft. Перед отправкой Pull Request ознакомьтесь с ключевыми правилами проекта в `.agents/rules/01-architecture.md` и `.agents/rules/02-anti-slop-ui.md`.
+Благодарим за интерес к проекту! Ниже собраны основные правила архитектуры и проверки изменений перед отправкой Pull Request.
 
-## Главные принципы
+## Архитектурные принципы
 
-- **0% ИИ и сети:** никаких нейросетей, LLM, облачных API, HTTP-клиентов или телеметрии. Только быстрые детерминированные алгоритмы (`< 2 мс`).
-- **Чистые границы крейтов:** `crates/core-engine` не должен содержать платформенных зависимостей (`windows`, `objc2`, `x11rb`). Вся логика ОС живёт в `crates/platform`.
-- **Anti-Slop UI:** чистый CSS на Design Tokens, монохромные иконки `1.5px`, ноль эмодзи, ноль декоративных градиентов, спокойный и лаконичный русский интерфейс.
+- **Чистое разделение крейтов:** `crates/core-engine` должен оставаться полностью платформонезависимым (без зависимостей от `windows`, `objc2`, `x11rb` и т.п.). Вся интеграция с ОС живёт в `crates/platform`.
+- **Низкая задержка и малый расход памяти:** обработка клавиш в `core-engine` должна укладываться в `< 2 мс`; избегайте тяжёлых зависимостей и лишних аллокаций на горячем пути.
+- **Приватность по умолчанию:** не логируйте вводимые символы, заголовки окон и содержимое буфера обмена; сохраняйте принудительную очистку буфера (`zeroize`) и защиту полей паролей.
+- **Аккуратный интерфейс:** дизайн строится на CSS Design Tokens (`ui/src/styles/tokens.css`), лаконичных иконках `lucide-svelte` и понятной русскоязычной типографике.
 
 ## Локальная проверка перед PR
 
 ```powershell
-# 1. Проверка фронтенда
+# 1. Проверка типов и сборка фронтенда
 cd ui
 npm.cmd run check
 npm.cmd run build
 cd ..
 
-# 2. Линтинг и тесты Rust
+# 2. Линтинг и модульные тесты Rust
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-Если вы обновляли словарные списки в `data/wordlists/`, пересоберите бинарные индексы:
+Если вы изменяли частотные словари в `data/wordlists/`, пересоберите встроенные бинарные индексы:
 
 ```powershell
 cargo run -p keycraft-dict-builder --release
@@ -30,15 +31,16 @@ cargo run -p keycraft-dict-builder --release
 
 ## Формат коммитов
 
-Используйте [Conventional Commits](https://www.conventionalcommits.org/):
+Проект использует [Conventional Commits](https://www.conventionalcommits.org/):
+
 - `feat(core): ...`
 - `fix(windows): ...`
 - `ui(overlay): ...`
 - `docs: ...`
 - `test(core): ...`
 
-## Портирование на macOS и Linux
+## Поддержка macOS и Linux
 
-Точка входа для новых ОС — trait `PlatformBackend` в `crates/platform/src/lib.rs`:
-- `crates/platform/src/macos/mod.rs` — реализация через `CGEventTap`, `AXUIElement`, `IsSecureEventInputEnabled`, `TISSelectInputSource`, `ScreenCaptureKit`.
-- `crates/platform/src/linux/mod.rs` — реализация для X11 (`XRecord`/`XTest`/`XkbLockGroup`/AT-SPI2) и Wayland (`xdg-desktop-portal`).
+Точка расширения для новых платформ — trait `PlatformBackend` в `crates/platform/src/lib.rs`:
+- `crates/platform/src/macos/mod.rs` — `CGEventTap`, `AXUIElement`, `IsSecureEventInputEnabled`, `TISSelectInputSource`, `ScreenCaptureKit`.
+- `crates/platform/src/linux/mod.rs` — X11 (`XRecord` / `XTest` / `XkbLockGroup` / AT-SPI2) и Wayland (`xdg-desktop-portal`).

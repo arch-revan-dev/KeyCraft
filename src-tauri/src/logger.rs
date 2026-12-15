@@ -1,4 +1,4 @@
-//! Zero-Keylogger diagnostic & crash logger (`%APPDATA%\KeyCraft\KeyCraft\logs\keycraft.log`).
+//! Privacy-safe diagnostic & crash logger (`%APPDATA%\KeyCraft\KeyCraft\logs\keycraft.log`).
 //!
 //! PRIVACY INVARIANT: NEVER log keystrokes, typed words, window titles, or clipboard contents.
 //! Logs strictly lifecycle events, subsystem errors, and panic hooks, capped at 128 KB.

@@ -1,5 +1,5 @@
 /**
- * Deterministic offline censorship filters operating directly on Canvas2D ImageData:
+ * Deterministic censorship filters operating directly on Canvas2D ImageData:
  * - Pixelation (block-averaging mosaic)
  * - Fast separable 2-pass Gaussian Blur (for hiding passwords, emails, keys)
  */

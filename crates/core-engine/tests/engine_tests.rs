@@ -208,7 +208,7 @@ fn t24_capslock_disabled_leaves_word_untouched() {
 #[test]
 fn t25_guard_https_url() {
     assert_eq!(
-        check_word_guards("https://keyray.ru/docs"),
+        check_word_guards("https://keycraft.dev/docs"),
         GuardVerdict::Skip(SkipReason::UrlOrDomain)
     );
 }
@@ -842,7 +842,7 @@ fn t61_smart_list_bulleted_and_exit() {
 }
 
 // =========================================================================
-// 7. ZERO-KEYLOGGER SECURITY, APP RULES, MANUAL HOTKEY, LATENCY BUDGET
+// 7. PRIVACY GUARDS, APP RULES, MANUAL HOTKEY, LATENCY BUDGET
 // =========================================================================
 
 #[test]

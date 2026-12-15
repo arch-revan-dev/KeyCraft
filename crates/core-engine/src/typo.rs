@@ -1,4 +1,4 @@
-//! Deterministic offline typo correction (Damerau-Levenshtein = 1)
+//! Deterministic typo correction (Damerau-Levenshtein = 1)
 //! weighted by physical QWERTY / ЙЦУКЕН adjacent key distances and FST frequency ranks.
 
 use crate::config::{Language, TypoConfig};

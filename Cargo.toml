@@ -11,6 +11,10 @@ members = [
 version = "0.1.25"
 edition = "2021"
 license = "MIT"
+authors = ["arch-revan-dev"]
+repository = "https://github.com/arch-revan-dev/KeyCraft"
+homepage = "https://github.com/arch-revan-dev/KeyCraft"
+description = "Fast native Windows 11 typing assistant and screenshot workspace built with Rust, Tauri v2, and Svelte 5"
 
 [workspace.dependencies]
 serde = { version = "1.0", features = ["derive"] }

@@ -1,4 +1,4 @@
-//! KeyCraft Tauri v2 host library: background daemon, tray, offline capture URI protocol,
+//! KeyCraft Tauri v2 host library: background daemon, tray, in-memory capture URI protocol,
 //! and lazy WebView2 window lifecycle.
 
 mod commands;

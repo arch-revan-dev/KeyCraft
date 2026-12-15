@@ -166,7 +166,7 @@ fn render_dropzone_bgra(armed: bool) -> Vec<u8> {
     // Convert premultiplied RGBA -> BGRA for Win32 UpdateLayeredWindow
     let src = pix.data();
     let mut bgra = vec![0u8; src.len()];
-    for (i, px) in src.chunks_exact(4).enumerate() {
+    for (i, px) in src.as_chunks::<4>().0.iter().enumerate() {
         let o = i * 4;
         bgra[o] = px[2];
         bgra[o + 1] = px[1];

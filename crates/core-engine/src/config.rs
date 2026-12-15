@@ -1,5 +1,5 @@
 //! Configuration, user dictionary, snippet, and per-app rule schemas for KeyCraft.
-//! All structures serialize cleanly to/from local JSON (zero cloud sync).
+//! All structures serialize cleanly to and from local JSON.
 
 use serde::{Deserialize, Serialize};
 

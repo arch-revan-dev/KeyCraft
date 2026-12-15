@@ -1,4 +1,4 @@
-//! Offline DPI-aware screen capture (DXGI Desktop Duplication + seamless GDI BitBlt fallback)
+//! DPI-aware screen capture (DXGI Desktop Duplication + seamless GDI BitBlt fallback)
 //! and DWM extended window-frame enumeration for active-window / hover-snap screenshots.
 
 use std::ptr;

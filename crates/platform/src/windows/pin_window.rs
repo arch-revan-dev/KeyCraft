@@ -160,12 +160,12 @@ fn decode_png_to_bgra(png_bytes: &[u8]) -> PlatformResult<DecodedImage> {
     let mut bgra = Vec::with_capacity((width * height * 4) as usize);
     match info.color_type {
         png::ColorType::Rgba => {
-            for px in buf[..info.buffer_size()].chunks_exact(4) {
+            for px in buf[..info.buffer_size()].as_chunks::<4>().0 {
                 bgra.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
             }
         }
         png::ColorType::Rgb => {
-            for px in buf[..info.buffer_size()].chunks_exact(3) {
+            for px in buf[..info.buffer_size()].as_chunks::<3>().0 {
                 bgra.extend_from_slice(&[px[2], px[1], px[0], 255]);
             }
         }

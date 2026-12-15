@@ -1,4 +1,4 @@
-//! Embedded offline FST dictionaries (RU + EN), compact bigram/trigram
+//! Embedded FST dictionaries (RU + EN), compact bigram/trigram
 //! n-gram tables, and user whitelist / custom dictionary.
 
 use std::collections::HashSet;

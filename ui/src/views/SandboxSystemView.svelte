@@ -377,7 +377,7 @@
 
     <SettingRow
       title={`Версия KeyCraft: v${status?.version ?? updateInfo?.current_version ?? '0.1.25'}`}
-      description={updateInfo?.message ?? 'Проверка обновлений выполняется только с GitHub Releases (телеметрия отсутствует)'}
+      description={updateInfo?.message ?? 'Обновления загружаются напрямую с GitHub Releases с проверкой SHA-256'}
     >
       <div class="row-btns">
         <button type="button" class="btn" disabled={updateBusy} onclick={handleCheckUpdate}>
@@ -394,7 +394,7 @@
     </SettingRow>
   </SettingGroup>
 
-  <SettingGroup title="Конфигурация и офлайн-индекс">
+  <SettingGroup title="Конфигурация и словарный индекс">
     <SettingRow
       title="Экспорт и импорт всех настроек"
       description="Сохраняет параметры, словарь, сниппеты и правила приложений в один локальный JSON-файл"
@@ -429,8 +429,8 @@
       </span>
       <span>
         {config.system.auto_update
-          ? 'Сеть: только GitHub Releases (0 телеметрии)'
-          : 'Сеть: отключена (0 запросов)'}
+          ? 'Автообновление: GitHub Releases (SHA-256)'
+          : 'Автообновление: отключено'}
       </span>
     </div>
   </SettingGroup>

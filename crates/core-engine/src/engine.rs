@@ -247,7 +247,7 @@ impl KeyCraftEngine {
     pub fn process(&mut self, input: EngineInput, app: &ActiveAppState) -> EngineAction {
         let started = Instant::now();
 
-        // Zero-Keylogger invariant: password fields IMMEDIATELY zeroize and bypass everything.
+        // Privacy invariant: password fields immediately zeroize and bypass all processing.
         if app.is_password_field || !self.config.enabled {
             self.buffer.clear_all();
             self.history.clear_last();
@@ -752,7 +752,7 @@ impl KeyCraftEngine {
             }
         }
 
-        // 3. Offline Deterministic Typo Correction (DL = 1)
+        // 3. Deterministic Typo Correction (DL = 1)
         if allow_typos {
             if let Some(mut fixed) = fix_typo(&word, &self.dict, &self.config.typos) {
                 self.clear_pending_prefix();

@@ -1,5 +1,5 @@
 //! Windows 11 active window, process name, keyboard layout (HKL), caret position,
-//! and UIAutomation password-field protection (Zero-Keylogger Architecture).
+//! and UIAutomation password-field protection.
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};

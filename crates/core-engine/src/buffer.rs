@@ -1,4 +1,4 @@
-//! Zero-Keylogger RAM-only word and line buffer state machine.
+//! Ephemeral RAM-only word and line buffer state machine.
 //!
 //! Security invariants:
 //! - Maximum 64 characters in word buffer (and 128 in ephemeral line prefix for smart lists).

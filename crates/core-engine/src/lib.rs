@@ -1,4 +1,4 @@
-//! KeyCraft Core Engine — 100% offline, deterministic, platform-agnostic text engine.
+//! KeyCraft Core Engine — fast, deterministic, platform-agnostic text processing engine.
 
 pub mod buffer;
 pub mod config;
