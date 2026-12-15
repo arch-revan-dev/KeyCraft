@@ -191,10 +191,11 @@ pub fn open_screenshot_overlay_async(app: AppHandle, mode: String) {
             let started = std::time::Instant::now();
             let state = app_worker.state::<AppState>();
 
-            // Temporarily hide live floating pins before capturing so they never bake into screenshots or overlap the overlay
+            // Synchronously hide live floating pins before capturing and wait ~45ms for DWM flush
+            // so pins never ghost/bake into new screenshots or overlap the overlay
             let had_visible_pins = crate::pins::suspend_visible_pins_for_overlay(&app_worker);
             if had_visible_pins {
-                std::thread::sleep(std::time::Duration::from_millis(28));
+                std::thread::sleep(std::time::Duration::from_millis(45));
             }
 
             let frame = match state.platform.capture_virtual_screen() {
@@ -265,6 +266,7 @@ pub fn open_screenshot_overlay_async(app: AppHandle, mode: String) {
                             let st = app_ui.state::<AppState>();
                             st.overlay_active.store(false, Ordering::Release);
                             clear_pending_capture(&app_ui);
+                            crate::pins::restore_visible_pins_after_overlay(&app_ui);
                             logger::log_line("ERROR", &e);
                         }
                     }
@@ -353,6 +355,7 @@ pub fn open_pin_editor_overlay(app: AppHandle, pin_id: u64) {
                     let st = app_ui.state::<AppState>();
                     st.overlay_active.store(false, Ordering::Release);
                     clear_pending_capture(&app_ui);
+                    crate::pins::restore_visible_pins_after_overlay(&app_ui);
                     logger::log_line("ERROR", &e);
                 }
             }

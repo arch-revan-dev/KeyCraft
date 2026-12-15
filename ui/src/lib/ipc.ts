@@ -141,7 +141,7 @@ export async function getRuntimeStatus(): Promise<RuntimeStatus> {
       autostart: browserPreviewConfig.system.autostart,
       os_snipping_prtsc_enabled: false,
       elevated_mismatch: false,
-      version: '0.1.24',
+      version: '0.1.25',
       config_path: 'C:\\Users\\user\\AppData\\Roaming\\KeyCraft\\config\\config.json',
       default_screenshots_dir: 'C:\\Users\\user\\Pictures\\KeyCraft',
     };
@@ -157,7 +157,7 @@ export async function relaunchElevated(): Promise<void> {
 export async function getUpdateStatus(): Promise<UpdateInfo> {
   if (!isTauriRuntime()) {
     return {
-      current_version: '0.1.24',
+      current_version: '0.1.25',
       latest_version: null,
       update_available: false,
       release_url: null,
@@ -176,8 +176,8 @@ export async function getUpdateStatus(): Promise<UpdateInfo> {
 export async function checkForUpdate(): Promise<UpdateInfo> {
   if (!isTauriRuntime()) {
     return {
-      current_version: '0.1.24',
-      latest_version: '0.1.24',
+      current_version: '0.1.25',
+      latest_version: '0.1.25',
       update_available: false,
       release_url: 'https://github.com/arch-revan-dev/KeyCraft/releases',
       download_url: null,
@@ -301,7 +301,8 @@ export async function screenshotPinPng(
   pngBase64: string,
   screenX: number,
   screenY: number,
-  stashOnly = false
+  stashOnly = false,
+  closeOverlay?: boolean
 ): Promise<PinSummary> {
   if (!isTauriRuntime()) {
     const item: PinSummary = {
@@ -319,7 +320,13 @@ export async function screenshotPinPng(
     devPins = [item, ...devPins];
     return item;
   }
-  return invoke<PinSummary>('screenshot_pin_png', { pngBase64, screenX, screenY, stashOnly });
+  return invoke<PinSummary>('screenshot_pin_png', {
+    pngBase64,
+    screenX,
+    screenY,
+    stashOnly,
+    closeOverlay: closeOverlay ?? !stashOnly,
+  });
 }
 
 export async function pinSetVisible(id: number, visible: boolean): Promise<PinSummary> {

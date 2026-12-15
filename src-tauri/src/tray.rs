@@ -14,6 +14,8 @@ pub const MENU_TOGGLE_PAUSE: &str = "toggle_pause";
 pub const MENU_SHOT_REGION: &str = "shot_region";
 pub const MENU_SHOT_WINDOW: &str = "shot_window";
 pub const MENU_SHOT_FULL: &str = "shot_full";
+pub const MENU_PINS_SHOW_ALL: &str = "pins_show_all";
+pub const MENU_PINS_HIDE_ALL: &str = "pins_hide_all";
 pub const MENU_SETTINGS: &str = "open_settings";
 pub const MENU_QUIT: &str = "quit_app";
 
@@ -141,6 +143,11 @@ pub fn build_tray_menu(
             MenuItem::with_id(app, MENU_SHOT_WINDOW, "Скриншот окна", true, None::<&str>)?;
         let shot_full =
             MenuItem::with_id(app, MENU_SHOT_FULL, "Скриншот экрана", true, None::<&str>)?;
+        let sep_pins = PredefinedMenuItem::separator(app)?;
+        let pins_show_all =
+            MenuItem::with_id(app, MENU_PINS_SHOW_ALL, "Показать все закрепы", true, None::<&str>)?;
+        let pins_hide_all =
+            MenuItem::with_id(app, MENU_PINS_HIDE_ALL, "Свернуть все закрепы", true, None::<&str>)?;
         let sep2 = PredefinedMenuItem::separator(app)?;
         Menu::with_items(
             app,
@@ -150,6 +157,9 @@ pub fn build_tray_menu(
                 &shot_region,
                 &shot_window,
                 &shot_full,
+                &sep_pins,
+                &pins_show_all,
+                &pins_hide_all,
                 &sep2,
                 &open_settings,
                 &quit,
@@ -190,6 +200,12 @@ pub fn setup_tray(
             }
             MENU_SHOT_FULL => {
                 windows_mgr::open_screenshot_overlay_async(app.clone(), "fullscreen".to_string());
+            }
+            MENU_PINS_SHOW_ALL => {
+                let _ = crate::pins::set_all_pins_visible(app, true);
+            }
+            MENU_PINS_HIDE_ALL => {
+                let _ = crate::pins::set_all_pins_visible(app, false);
             }
             MENU_SETTINGS => {
                 let _ = windows_mgr::open_settings_window(app);

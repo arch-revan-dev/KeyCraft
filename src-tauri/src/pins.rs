@@ -173,9 +173,9 @@ impl PinStore {
         pinned_on_screen: bool,
     ) -> Result<(PinSummary, bool), String> {
         let now = now_ms();
-        // Deduplicate rapid double-triggers of the exact same selection PNG
+        // Deduplicate rapid accidental double-clicks (< 800ms) of the exact same selection PNG
         if let Some(last) = self.items.last_mut() {
-            if now.saturating_sub(last.summary.created_at) < 3500 && last.png_bytes == png_bytes {
+            if now.saturating_sub(last.summary.created_at) < 800 && last.png_bytes == png_bytes {
                 last.summary.screen_x = screen_x;
                 last.summary.screen_y = screen_y;
                 if pinned_on_screen {
@@ -224,6 +224,14 @@ impl PinStore {
             .collect()
     }
 
+    pub fn visible_snapshots(&self) -> Vec<(PinSummary, Vec<u8>, Option<PinWindowHandle>)> {
+        self.items
+            .iter()
+            .filter(|e| e.summary.pinned_on_screen)
+            .map(|e| (e.summary.clone(), e.png_bytes.clone(), e.handle))
+            .collect()
+    }
+
     pub fn set_handle(&mut self, id: u64, handle: PinWindowHandle, visible: bool) {
         if let Some(entry) = self.items.iter_mut().find(|e| e.summary.id == id) {
             entry.handle = Some(handle);
@@ -239,9 +247,16 @@ impl PinStore {
 
     pub fn update_geometry(&mut self, id: u64, screen_x: i32, screen_y: i32, scale: f32) {
         if let Some(entry) = self.items.iter_mut().find(|e| e.summary.id == id) {
+            let next_scale = scale.clamp(0.2, 4.0);
+            if entry.summary.screen_x == screen_x
+                && entry.summary.screen_y == screen_y
+                && (entry.summary.scale - next_scale).abs() < 0.002
+            {
+                return;
+            }
             entry.summary.screen_x = screen_x;
             entry.summary.screen_y = screen_y;
-            entry.summary.scale = scale.clamp(0.2, 4.0);
+            entry.summary.scale = next_scale;
             self.persist_index();
         }
     }
@@ -342,9 +357,12 @@ pub fn suspend_visible_pins_for_overlay(app: &AppHandle) -> bool {
         .lock()
         .map(|p| p.visible_handles())
         .unwrap_or_default();
-    let had_any = !handles.is_empty();
+    let mut had_any = false;
     for h in handles {
-        state.platform.set_managed_pin_visible(h, false);
+        if state.platform.is_managed_pin_alive(h) {
+            had_any = true;
+            state.platform.set_managed_pin_visible_sync(h, false);
+        }
     }
     had_any
 }
@@ -352,13 +370,27 @@ pub fn suspend_visible_pins_for_overlay(app: &AppHandle) -> bool {
 pub fn restore_visible_pins_after_overlay(app: &AppHandle) {
     let state = app.state::<AppState>();
     state.platform.set_pins_suppressed_for_overlay(false);
-    let handles = state
+    let visible = state
         .pins
         .lock()
-        .map(|p| p.visible_handles())
+        .map(|p| p.visible_snapshots())
         .unwrap_or_default();
-    for h in handles {
-        state.platform.set_managed_pin_visible(h, true);
+    for (summary, png_bytes, handle) in visible {
+        if let Some(h) = handle.filter(|h| state.platform.is_managed_pin_alive(*h)) {
+            state.platform.set_managed_pin_visible(h, true);
+        } else if let Ok(h) = state.platform.spawn_managed_pin(
+            summary.id,
+            png_bytes,
+            summary.screen_x,
+            summary.screen_y,
+            summary.scale,
+            true,
+            make_pin_callback(app.clone()),
+        ) {
+            if let Ok(mut pins) = state.pins.lock() {
+                pins.set_handle(summary.id, h, true);
+            }
+        }
     }
 }
 
@@ -425,7 +457,7 @@ pub fn drop_pin_on_screen(
     .ok_or_else(|| format!("pin #{id} not found"))?;
 
     let (summary, png_bytes, existing_handle) = snapshot;
-    if let Some(handle) = existing_handle {
+    if let Some(handle) = existing_handle.filter(|h| state.platform.is_managed_pin_alive(*h)) {
         state
             .platform
             .move_and_show_managed_pin(handle, screen_x, screen_y);
@@ -460,7 +492,8 @@ pub fn set_pin_visible(app: &AppHandle, id: u64, visible: bool) -> Result<PinSum
     .ok_or_else(|| format!("pin #{id} not found"))?;
 
     let (mut summary, png_bytes, existing_handle) = snapshot;
-    if let Some(handle) = existing_handle {
+    let alive_handle = existing_handle.filter(|h| state.platform.is_managed_pin_alive(*h));
+    if let Some(handle) = alive_handle {
         state.platform.set_managed_pin_visible(handle, visible);
         if let Ok(mut pins) = state.pins.lock() {
             pins.set_visible_flag(id, visible);
@@ -499,7 +532,8 @@ pub fn save_edited_pin(app: &AppHandle, id: u64, png_bytes: Vec<u8>) -> Result<P
         pins.update_image(id, png_bytes.clone())?
     };
 
-    match handle {
+    let alive_handle = handle.filter(|h| state.platform.is_managed_pin_alive(*h));
+    match alive_handle {
         Some(h) => {
             let _ = state.platform.update_managed_pin(h, png_bytes);
             if summary.pinned_on_screen {

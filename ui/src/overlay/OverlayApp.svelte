@@ -19,6 +19,7 @@
     Copy,
     Save,
     Pin,
+    Layers,
     Check,
     X,
     GripHorizontal,
@@ -148,6 +149,7 @@
   let viewportH = $state(typeof window !== 'undefined' ? window.innerHeight : 720);
 
   let pins = $state<PinSummary[]>([]);
+  let sessionPinnedBoxes = $state<{ id: number; box: SelectionBox }[]>([]);
   let folderOpen = $state(false);
   let folderMotion = $state<'idle' | 'catching' | 'bouncing' | 'pulling'>('idle');
   let draggingPin = $state<{
@@ -328,36 +330,37 @@
     cssH: number
   ): { canvas: HTMLCanvasElement; sel: SelectionBox } {
     const dpr = window.devicePixelRatio || 1;
-    const physW = Math.max(1, Math.round(cssW * dpr));
-    const physH = Math.max(1, Math.round(cssH * dpr));
+    const basePhysW = Math.max(1, Math.round(cssW * dpr));
+    const basePhysH = Math.max(1, Math.round(cssH * dpr));
+    const imgW = Math.max(1, img.naturalWidth || meta?.width || 320);
+    const imgH = Math.max(1, img.naturalHeight || meta?.height || 200);
+    // Keep 100% native 1:1 pin resolution without downscaling, expanding virtual studio canvas if needed
+    const k = Math.max(1, (imgW + 160) / basePhysW, (imgH + 220) / basePhysH);
+    const canvasW = Math.max(1, Math.round(basePhysW * k));
+    const canvasH = Math.max(1, Math.round(basePhysH * k));
     const canvas = document.createElement('canvas');
-    canvas.width = physW;
-    canvas.height = physH;
+    canvas.width = canvasW;
+    canvas.height = canvasH;
     const ctx = canvas.getContext('2d')!;
 
     ctx.fillStyle = '#121216';
-    ctx.fillRect(0, 0, physW, physH);
+    ctx.fillRect(0, 0, canvasW, canvasH);
 
-    const imgW = Math.max(1, img.naturalWidth || meta?.width || 320);
-    const imgH = Math.max(1, img.naturalHeight || meta?.height || 200);
-    const maxW = Math.floor(physW * 0.84);
-    const maxH = Math.floor(physH * 0.74);
-    const fit = Math.min(1, maxW / imgW, maxH / imgH);
-    const drawW = Math.max(1, Math.round(imgW * fit));
-    const drawH = Math.max(1, Math.round(imgH * fit));
-    const ox = Math.floor((physW - drawW) / 2);
-    const oy = Math.floor((physH - drawH) / 2);
+    const ox = Math.floor((canvasW - imgW) / 2);
+    const oy = Math.floor((canvasH - imgH) / 2);
 
-    ctx.imageSmoothingEnabled = fit < 1;
-    ctx.drawImage(img, 0, 0, imgW, imgH, ox, oy, drawW, drawH);
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(img, 0, 0, imgW, imgH, ox, oy, imgW, imgH);
 
+    const sx = canvasW / Math.max(1, cssW);
+    const sy = canvasH / Math.max(1, cssH);
     return {
       canvas,
       sel: {
-        x: ox / dpr,
-        y: oy / dpr,
-        w: drawW / dpr,
-        h: drawH / dpr,
+        x: ox / sx,
+        y: oy / sy,
+        w: imgW / sx,
+        h: imgH / sy,
       },
     };
   }
@@ -496,6 +499,14 @@
 
     const resetOverlayState = () => {
       clearFallbackTimer();
+      if (flyTimer !== null) {
+        clearTimeout(flyTimer);
+        flyTimer = null;
+      }
+      if (folderMotionTimer !== null) {
+        clearTimeout(folderMotionTimer);
+        folderMotionTimer = null;
+      }
       if (rafId !== null) {
         cancelAnimationFrame(rafId);
         rafId = null;
@@ -505,6 +516,7 @@
       bakedCanvas = null;
       meta = null;
       selection = null;
+      sessionPinnedBoxes = [];
       phase = 'selecting';
       annotations = [];
       redoStack = [];
@@ -533,11 +545,20 @@
     };
 
     const loadCapture = (m: CaptureMetadata) => {
-      if (activeCaptureId === m.capture_id && bgSource) return;
+      if (activeCaptureId === m.capture_id) return;
       clearFallbackTimer();
+      if (flyTimer !== null) {
+        clearTimeout(flyTimer);
+        flyTimer = null;
+      }
+      if (folderMotionTimer !== null) {
+        clearTimeout(folderMotionTimer);
+        folderMotionTimer = null;
+      }
       activeCaptureId = m.capture_id;
       meta = m;
       selection = null;
+      sessionPinnedBoxes = [];
       phase = 'selecting';
       annotations = [];
       redoStack = [];
@@ -550,6 +571,8 @@
       draggingText = false;
       folderOpen = false;
       draggingPin = null;
+      flyGhost = null;
+      folderMotion = 'idle';
       pinEditPending = false;
       zoom = 1;
       panX = 0;
@@ -631,7 +654,7 @@
       if (!isTauriRuntime()) return;
       try {
         const fresh = await getCaptureMetadata();
-        if (fresh && (fresh.capture_id !== activeCaptureId || !bgSource)) {
+        if (fresh && fresh.capture_id !== activeCaptureId) {
           loadCapture(fresh);
         }
       } catch {
@@ -1055,6 +1078,35 @@
       }
     }
 
+    if (sessionPinnedBoxes.length > 0 && !isPinEditMode) {
+      ctx.save();
+      ctx.setTransform(scaleX, 0, 0, scaleY, 0, 0);
+      for (let i = 0; i < sessionPinnedBoxes.length; i++) {
+        const sb = sessionPinnedBoxes[i].box;
+        const tl = worldToScreen(sb.x, sb.y);
+        const sw = sb.w * zoom;
+        const sh = sb.h * zoom;
+        ctx.strokeStyle = 'rgba(96, 165, 250, 0.85)';
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([5, 4]);
+        ctx.strokeRect(tl.x + 0.5, tl.y + 0.5, Math.max(0, sw - 1), Math.max(0, sh - 1));
+        ctx.setLineDash([]);
+        const label = `Закреп #${i + 1}`;
+        ctx.font = '600 11px -apple-system, BlinkMacSystemFont, "Segoe UI Variable", sans-serif';
+        const tw = ctx.measureText(label).width;
+        const bx = Math.max(6, Math.min(cssW - tw - 16, tl.x + 4));
+        const by = Math.max(6, Math.min(cssH - 24, tl.y + 4));
+        ctx.fillStyle = 'rgba(20, 24, 34, 0.88)';
+        ctx.fillRect(bx, by, tw + 12, 19);
+        ctx.strokeStyle = 'rgba(96, 165, 250, 0.55)';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(bx + 0.5, by + 0.5, tw + 11, 18);
+        ctx.fillStyle = '#bfdbfe';
+        ctx.fillText(label, bx + 6, by + 13);
+      }
+      ctx.restore();
+    }
+
     if (phase === 'selecting' && meta?.show_magnifier && cursor.visible) {
       drawMagnifier();
     }
@@ -1366,7 +1418,7 @@
       activeResize = null;
       resizeOriginSel = null;
       if (droppedIntoFolder) {
-        void handlePin(true);
+        void handlePin('stash');
         return;
       }
       redraw();
@@ -1387,6 +1439,23 @@
       }
       redraw();
     }
+  }
+
+  function onPointerCancel(e: PointerEvent) {
+    if (rootEl?.hasPointerCapture(e.pointerId)) {
+      rootEl.releasePointerCapture(e.pointerId);
+    }
+    draggingPin = null;
+    panning = false;
+    draggingText = false;
+    if (draggingSelection) {
+      draggingSelection = false;
+      selection = null;
+    }
+    activeResize = null;
+    resizeOriginSel = null;
+    draftItem = null;
+    redraw();
   }
 
   function onWheel(e: WheelEvent) {
@@ -1489,12 +1558,13 @@
     await screenshotSavePng(png, fileData);
   }
 
-  async function handlePin(stashOnly = false) {
+  async function handlePin(mode: 'pin_close' | 'pin_more' | 'stash' = 'pin_close') {
     if (pinEditPending) return;
     commitTextPrompt();
     const png = renderExport('png');
     if (!png || !selection) return;
 
+    const selSnapshot: SelectionBox = { ...selection };
     const sx = (meta?.origin_x ?? 0) + Math.round(selection.x * scaleX);
     const sy = (meta?.origin_y ?? 0) + Math.round(selection.y * scaleY);
     const tl = worldToScreen(selection.x, selection.y);
@@ -1503,13 +1573,21 @@
 
     pinEditPending = true;
 
-    if (stashOnly) {
+    if (mode === 'stash') {
       try {
-        await screenshotPinPng(png, sx, sy, true);
+        await screenshotPinPng(png, sx, sy, true, false);
         await refreshPins();
       } catch {
         // Ignore
       }
+      selection = null;
+      phase = 'selecting';
+      annotations = [];
+      redoStack = [];
+      draftItem = null;
+      stepCounter = 1;
+      rebuildBakedCanvas();
+      redraw();
       triggerFlyAnimation(
         {
           src: png,
@@ -1530,29 +1608,39 @@
       return;
     }
 
-    // Play crisp fly-into-edge-folder animation, then spawn the ironclad desktop pin window
-    triggerFlyAnimation(
-      {
-        src: png,
-        mode: 'in',
-        fromX: tl.x,
-        fromY: tl.y,
-        fromW,
-        fromH,
-        toX: 8,
-        toY: Math.round(viewportH / 2 - 20),
-        toW: 44,
-        toH: 34,
-      },
-      async () => {
-        try {
-          await screenshotPinPng(png, sx, sy, false);
-          await refreshPins();
-        } finally {
-          pinEditPending = false;
-        }
+    if (mode === 'pin_more') {
+      try {
+        await screenshotPinPng(png, sx, sy, false, false);
+        sessionPinnedBoxes = [...sessionPinnedBoxes, { id: ++flySeq, box: selSnapshot }];
+        await refreshPins();
+        folderMotion = 'bouncing';
+        if (folderMotionTimer !== null) clearTimeout(folderMotionTimer);
+        folderMotionTimer = setTimeout(() => {
+          folderMotion = 'idle';
+        }, 420);
+      } catch {
+        // Ignore
+      } finally {
+        pinEditPending = false;
       }
-    );
+      selection = null;
+      phase = 'selecting';
+      annotations = [];
+      redoStack = [];
+      draftItem = null;
+      stepCounter = 1;
+      rebuildBakedCanvas();
+      redraw();
+      return;
+    }
+
+    // Immediate desktop pin & close overlay (backend pins first, then atomically closes overlay)
+    try {
+      await screenshotPinPng(png, sx, sy, false, true);
+      await refreshPins();
+    } finally {
+      pinEditPending = false;
+    }
   }
 
   async function handleSaveEditedPin() {
@@ -1593,10 +1681,18 @@
   }
 
   async function handleDropPinToScreen(dp: NonNullable<typeof draggingPin>) {
-    const physX = (meta?.origin_x ?? 0) + Math.round((dp.x - dp.w / 2) * scaleX);
-    const physY = (meta?.origin_y ?? 0) + Math.round((dp.y - dp.h / 2) * scaleY);
-    const shouldClose = phase === 'selecting' && !isPinEditMode;
+    const pinScale = dp.pin.scale || 1;
+    const realW = Math.round(dp.pin.width * pinScale);
+    const realH = Math.round(dp.pin.height * pinScale);
+    const physX = (meta?.origin_x ?? 0) + Math.round(dp.x * scaleX - realW / 2);
+    const physY = (meta?.origin_y ?? 0) + Math.round(dp.y * scaleY - realH / 2);
+    const shouldClose = phase === 'selecting' && !isPinEditMode && sessionPinnedBoxes.length === 0;
     await pinDropOnScreen(dp.pin.id, physX, physY, shouldClose);
+    await refreshPins();
+  }
+
+  async function handleShowPinDirect(pin: PinSummary) {
+    await pinSetVisible(pin.id, true);
     await refreshPins();
   }
 
@@ -1662,6 +1758,10 @@
     await refreshPins();
   }
 
+  async function handleShowAllPins() {
+    pins = await pinsSetAllVisible(true);
+  }
+
   async function handleTuckAllPins() {
     pins = await pinsSetAllVisible(false);
   }
@@ -1715,6 +1815,7 @@
   onpointerdown={onPointerDown}
   onpointermove={onPointerMove}
   onpointerup={onPointerUp}
+  onpointercancel={onPointerCancel}
   onwheel={onWheel}
   oncontextmenu={(e) => e.preventDefault()}
 >
@@ -1730,6 +1831,22 @@
       <span class="hint-sep"></span>
       <kbd>Esc</kbd>
       <span>отмена</span>
+    </div>
+  {:else if sessionPinnedBoxes.length > 0}
+    <div
+      class="hint-pill multi-pin-banner"
+      role="toolbar"
+      aria-label="Серия закрепов"
+      tabindex="-1"
+      onpointerdown={(e) => e.stopPropagation()}
+    >
+      <Layers size={13} strokeWidth={1.8} />
+      <span>Закреплено: {sessionPinnedBoxes.length}</span>
+      <span class="hint-sep"></span>
+      <span>Выделите ещё область или</span>
+      <button type="button" class="banner-done-btn" onclick={() => screenshotClose()}>
+        Готово (Esc)
+      </button>
     </div>
   {:else if phase === 'selecting' && !draggingSelection}
     <div class="hint-pill">
@@ -1996,8 +2113,21 @@
             <span>Сохранить закреп</span>
           </button>
         {:else}
-          <button type="button" class="tool-btn" title="Закрепить поверх всех окон (перетащите к левому краю, чтобы убрать в папочку)" onclick={() => handlePin(false)}>
+          <button
+            type="button"
+            class="tool-btn"
+            title="Закрепить поверх всех окон (Shift+клик — закрепить и выбрать ещё)"
+            onclick={(e) => handlePin(e.shiftKey ? 'pin_more' : 'pin_close')}
+          >
             <Pin size={15} strokeWidth={1.6} />
+          </button>
+          <button
+            type="button"
+            class="tool-btn"
+            title="Закрепить и выделить ещё область (несколько закрепов за раз)"
+            onclick={() => handlePin('pin_more')}
+          >
+            <Layers size={15} strokeWidth={1.6} />
           </button>
           <button type="button" class="tool-btn" title={`Сохранить ${(meta?.image_format ?? 'png').toUpperCase()} (Ctrl+S)`} onclick={handleSave}>
             <Save size={15} strokeWidth={1.6} />
@@ -2026,9 +2156,11 @@
       if (!draggingPin?.moved) folderOpen = hovered;
     }}
     onstartdragpin={startDragPinFromFolder}
+    onshowpin={handleShowPinDirect}
     ontuckpin={handleTuckPinDirect}
     oncopy={handleCopyPin}
     ondelete={handleDeletePin}
+    onshowall={handleShowAllPins}
     ontuckall={handleTuckAllPins}
   />
 
@@ -2468,6 +2600,29 @@
   .edit-banner {
     border-color: rgba(96, 165, 250, 0.45);
     color: #dbeafe;
+  }
+
+  .multi-pin-banner {
+    border-color: rgba(96, 165, 250, 0.5);
+    color: #dbeafe;
+    pointer-events: auto;
+    z-index: 25;
+  }
+
+  .banner-done-btn {
+    padding: 2px 9px;
+    border-radius: 999px;
+    border: 1px solid rgba(96, 165, 250, 0.45);
+    background: rgba(37, 99, 235, 0.85);
+    color: #ffffff;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background-color 110ms ease;
+  }
+
+  .banner-done-btn:hover {
+    background: #1d4ed8;
   }
 
   .drag-pin-ghost {

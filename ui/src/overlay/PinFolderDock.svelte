@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Pin, Copy, Trash2, EyeOff, Check, Folder, FolderOpen } from 'lucide-svelte';
+  import { Pin, Copy, Trash2, Eye, EyeOff, Check, Folder, FolderOpen } from 'lucide-svelte';
   import { getPinThumbnailUrl } from '../lib/ipc';
   import type { PinSummary } from '../lib/types';
 
@@ -13,9 +13,11 @@
     editingPinId?: number | null;
     onhoverchange: (hovered: boolean) => void;
     onstartdragpin: (pin: PinSummary, e: PointerEvent) => void;
+    onshowpin: (pin: PinSummary) => void;
     ontuckpin: (pin: PinSummary) => void;
     oncopy: (pin: PinSummary) => void;
     ondelete: (pin: PinSummary) => void;
+    onshowall: () => void;
     ontuckall: () => void;
   }
 
@@ -29,9 +31,11 @@
     editingPinId = null,
     onhoverchange,
     onstartdragpin,
+    onshowpin,
     ontuckpin,
     oncopy,
     ondelete,
+    onshowall,
     ontuckall,
   }: Props = $props();
 
@@ -41,6 +45,13 @@
 
   const activeOnScreenCount = $derived(pins.filter((p) => p.pinned_on_screen).length);
   const peekPins = $derived(pins.slice(0, 3));
+
+  $effect(() => {
+    return () => {
+      if (copyTimer !== null) clearTimeout(copyTimer);
+      if (leaveTimer !== null) clearTimeout(leaveTimer);
+    };
+  });
 
   function handleEnter() {
     if (leaveTimer !== null) {
@@ -97,16 +108,28 @@
           <span class="shelf-title">Закрепы</span>
           <span class="shelf-count mono tabular">{pins.length}</span>
         </div>
-        {#if activeOnScreenCount > 0}
-          <button
-            type="button"
-            class="shelf-hdr-btn"
-            title="Свернуть все закрепы в папочку"
-            onclick={ontuckall}
-          >
-            <EyeOff size={13} strokeWidth={1.6} />
-          </button>
-        {/if}
+        <div class="shelf-hdr-actions">
+          {#if pins.length > activeOnScreenCount}
+            <button
+              type="button"
+              class="shelf-hdr-btn"
+              title="Показать все закрепы на экране"
+              onclick={onshowall}
+            >
+              <Eye size={13} strokeWidth={1.6} />
+            </button>
+          {/if}
+          {#if activeOnScreenCount > 0}
+            <button
+              type="button"
+              class="shelf-hdr-btn"
+              title="Свернуть все закрепы в папочку"
+              onclick={ontuckall}
+            >
+              <EyeOff size={13} strokeWidth={1.6} />
+            </button>
+          {/if}
+        </div>
       </div>
 
       {#if pins.length === 0}
@@ -163,7 +186,19 @@
                     <span>На экране</span>
                   </button>
                 {:else}
-                  <span class="tile-dim mono tabular">{pin.width}×{pin.height}</span>
+                  <button
+                    type="button"
+                    class="tucked-pill"
+                    title="Нажмите, чтобы показать на экране (можно выбрать несколько)"
+                    onpointerdown={(e) => e.stopPropagation()}
+                    onclick={(e) => {
+                      e.stopPropagation();
+                      onshowpin(pin);
+                    }}
+                  >
+                    <Pin size={9} strokeWidth={2} />
+                    <span class="mono tabular">{pin.width}×{pin.height}</span>
+                  </button>
                 {/if}
 
                 <div class="tile-micro-actions">
@@ -355,11 +390,14 @@
     line-height: 1.25;
   }
 
+  .edge-dock.open {
+    padding-left: 8px;
+  }
+
   /* Hover-Expanded Sleek Pin Shelf */
   .pin-shelf {
-    width: 232px;
+    width: 236px;
     max-height: min(68vh, 540px);
-    margin-left: 8px;
     display: flex;
     flex-direction: column;
     border-radius: 14px;
@@ -412,6 +450,12 @@
     background: rgba(255, 255, 255, 0.07);
     padding: 1px 6px;
     border-radius: 999px;
+  }
+
+  .shelf-hdr-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
   }
 
   .shelf-hdr-btn {
@@ -541,12 +585,25 @@
     pointer-events: none;
   }
 
-  .tile-dim {
+  .tucked-pill {
+    pointer-events: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 1px 6px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 999px;
+    background: rgba(15, 15, 20, 0.78);
+    color: rgba(244, 244, 245, 0.86);
     font-size: 9.5px;
-    color: rgba(244, 244, 245, 0.85);
-    background: rgba(15, 15, 20, 0.72);
-    padding: 1px 5px;
-    border-radius: 4px;
+    cursor: pointer;
+    transition: background-color 110ms ease, border-color 110ms ease, color 110ms ease;
+  }
+
+  .tucked-pill:hover {
+    background: rgba(37, 99, 235, 0.88);
+    border-color: rgba(147, 197, 253, 0.65);
+    color: #ffffff;
   }
 
   .live-pill {

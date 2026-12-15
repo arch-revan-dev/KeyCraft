@@ -214,6 +214,16 @@ pub trait PlatformBackend: Send + Sync {
     /// Show (always-on-top) or hide (tuck to folder) an existing managed pinned screenshot window.
     fn set_managed_pin_visible(&self, _handle: PinWindowHandle, _visible: bool) {}
 
+    /// Synchronously show or hide an existing managed pinned screenshot window (waits for WndProc).
+    fn set_managed_pin_visible_sync(&self, handle: PinWindowHandle, visible: bool) {
+        self.set_managed_pin_visible(handle, visible);
+    }
+
+    /// Check whether a managed pinned screenshot window handle is still alive.
+    fn is_managed_pin_alive(&self, _handle: PinWindowHandle) -> bool {
+        true
+    }
+
     /// Move an existing managed pinned screenshot window to `(screen_x, screen_y)` and show it on top.
     fn move_and_show_managed_pin(
         &self,

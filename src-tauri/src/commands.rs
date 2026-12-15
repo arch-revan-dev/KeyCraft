@@ -455,15 +455,18 @@ pub fn screenshot_pin_png(
     screen_x: i32,
     screen_y: i32,
     stash_only: Option<bool>,
+    close_overlay: Option<bool>,
 ) -> Result<pins::PinSummary, String> {
     let bytes = decode_image_data_url(&png_base64)?;
     let show_on_screen = !stash_only.unwrap_or(false);
-    if show_on_screen {
+    let should_close = close_overlay.unwrap_or(show_on_screen);
+    // Create & pre-position pin BEFORE closing overlay so `close_screenshot_overlay`
+    // atomically hides the overlay first and reveals ALL live pins together with zero race.
+    let summary = pins::create_pin(&app, bytes, screen_x, screen_y, show_on_screen)?;
+    if should_close {
         windows_mgr::close_screenshot_overlay(&app);
-        let state = app.state::<AppState>();
-        state.platform.set_pins_suppressed_for_overlay(false);
     }
-    pins::create_pin(&app, bytes, screen_x, screen_y, show_on_screen)
+    Ok(summary)
 }
 
 #[tauri::command]
@@ -485,13 +488,11 @@ pub fn pin_drop_on_screen(
     screen_y: i32,
     close_overlay: Option<bool>,
 ) -> Result<pins::PinSummary, String> {
+    let summary = pins::drop_pin_on_screen(&app, id, screen_x, screen_y)?;
     if close_overlay.unwrap_or(false) {
         windows_mgr::close_screenshot_overlay(&app);
-        // Clear suppression synchronously so the dropped pin shows immediately
-        let state = app.state::<AppState>();
-        state.platform.set_pins_suppressed_for_overlay(false);
     }
-    pins::drop_pin_on_screen(&app, id, screen_x, screen_y)
+    Ok(summary)
 }
 
 #[tauri::command]
@@ -506,10 +507,9 @@ pub fn pin_save_edited(
     png_base64: String,
 ) -> Result<pins::PinSummary, String> {
     let bytes = decode_image_data_url(&png_base64)?;
+    let summary = pins::save_edited_pin(&app, id, bytes)?;
     windows_mgr::close_screenshot_overlay(&app);
-    let state = app.state::<AppState>();
-    state.platform.set_pins_suppressed_for_overlay(false);
-    pins::save_edited_pin(&app, id, bytes)
+    Ok(summary)
 }
 
 #[tauri::command]

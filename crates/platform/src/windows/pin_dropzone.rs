@@ -20,14 +20,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, GetSystemMetrics,
     GetWindowLongPtrW, PostMessageW, RegisterClassW, SetWindowLongPtrW, SetWindowPos, ShowWindow,
     TranslateMessage, UpdateLayeredWindow, GWLP_USERDATA, HWND_TOPMOST, MSG, SM_CYSCREEN,
-    SM_XVIRTUALSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE,
-    ULW_ALPHA, WM_APP, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE,
+    SW_SHOWNOACTIVATE, ULW_ALPHA, WM_APP, WM_NCDESTROY, WNDCLASSW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 const DZ_W: u32 = 64;
 const DZ_H: u32 = 152;
-const DROP_TRIGGER_PX: i32 = 72;
+const DROP_TRIGGER_PX: i32 = 48;
+const DROP_EDGE_FORCE_PX: i32 = 14;
 
 const WM_DZ_SHOW: u32 = WM_APP + 20;
 const WM_DZ_HIDE: u32 = WM_APP + 21;
@@ -45,9 +46,14 @@ fn to_wide(s: &str) -> Vec<u16> {
     OsStr::new(s).encode_wide().chain(Some(0)).collect()
 }
 
-pub fn is_in_drop_zone(cursor_x: i32) -> bool {
+/// Returns true only when dragging a pin intentionally into the left-edge folder strip.
+/// Protects pins already parked near the left edge from being accidentally swallowed on small nudges.
+pub fn is_in_drop_zone(cursor_x: i32, drag_start_x: i32) -> bool {
     let left = unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) };
-    cursor_x <= left + DROP_TRIGGER_PX
+    if cursor_x <= left + DROP_EDGE_FORCE_PX {
+        return true;
+    }
+    drag_start_x > left + DROP_TRIGGER_PX + 8 && cursor_x <= left + DROP_TRIGGER_PX
 }
 
 fn render_dropzone_bgra(armed: bool) -> Vec<u8> {
@@ -241,9 +247,10 @@ unsafe extern "system" fn dz_wnd_proc(
             if !ptr.is_null() {
                 let state = &mut *ptr;
                 let left = GetSystemMetrics(SM_XVIRTUALSCREEN);
+                let top = GetSystemMetrics(SM_YVIRTUALSCREEN);
                 let screen_h = GetSystemMetrics(SM_CYSCREEN).max(400);
                 state.pos_x = left;
-                state.pos_y = (screen_h - DZ_H as i32) / 2;
+                state.pos_y = top + (screen_h - DZ_H as i32) / 2;
                 paint_layered(hwnd, state, wparam.0 != 0);
                 let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
                 let _ = SetWindowPos(
@@ -261,6 +268,13 @@ unsafe extern "system" fn dz_wnd_proc(
         WM_DZ_HIDE => {
             let _ = ShowWindow(hwnd, SW_HIDE);
             LRESULT(0)
+        }
+        WM_NCDESTROY => {
+            if !ptr.is_null() {
+                drop(Box::from_raw(ptr));
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }

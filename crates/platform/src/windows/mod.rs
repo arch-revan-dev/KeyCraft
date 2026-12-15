@@ -173,6 +173,14 @@ impl PlatformBackend for WindowsBackend {
         pin_window::set_managed_pin_visible(handle, visible);
     }
 
+    fn set_managed_pin_visible_sync(&self, handle: crate::PinWindowHandle, visible: bool) {
+        pin_window::set_managed_pin_visible_sync(handle, visible);
+    }
+
+    fn is_managed_pin_alive(&self, handle: crate::PinWindowHandle) -> bool {
+        pin_window::is_managed_pin_alive(handle)
+    }
+
     fn move_and_show_managed_pin(
         &self,
         handle: crate::PinWindowHandle,
