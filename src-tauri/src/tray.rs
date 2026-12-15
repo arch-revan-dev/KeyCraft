@@ -12,6 +12,7 @@ use crate::windows_mgr;
 pub const TRAY_ID: &str = "keycraft-tray";
 pub const MENU_TOGGLE_PAUSE: &str = "toggle_pause";
 pub const MENU_SHOT_REGION: &str = "shot_region";
+pub const MENU_SHOT_DELAYED: &str = "shot_delayed";
 pub const MENU_SHOT_WINDOW: &str = "shot_window";
 pub const MENU_SHOT_FULL: &str = "shot_full";
 pub const MENU_PINS_SHOW_ALL: &str = "pins_show_all";
@@ -139,6 +140,13 @@ pub fn build_tray_menu(
     if screenshot_enabled {
         let shot_region =
             MenuItem::with_id(app, MENU_SHOT_REGION, "Скриншот области", true, None::<&str>)?;
+        let shot_delayed = MenuItem::with_id(
+            app,
+            MENU_SHOT_DELAYED,
+            "Скриншот области (через 3 сек)",
+            true,
+            None::<&str>,
+        )?;
         let shot_window =
             MenuItem::with_id(app, MENU_SHOT_WINDOW, "Скриншот окна", true, None::<&str>)?;
         let shot_full =
@@ -155,6 +163,7 @@ pub fn build_tray_menu(
                 &toggle_pause,
                 &sep1,
                 &shot_region,
+                &shot_delayed,
                 &shot_window,
                 &shot_full,
                 &sep_pins,
@@ -194,6 +203,13 @@ pub fn setup_tray(
             }
             MENU_SHOT_REGION => {
                 windows_mgr::open_screenshot_overlay_async(app.clone(), "region".to_string());
+            }
+            MENU_SHOT_DELAYED => {
+                let app_clone = app.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(3));
+                    windows_mgr::open_screenshot_overlay_async(app_clone, "region".to_string());
+                });
             }
             MENU_SHOT_WINDOW => {
                 windows_mgr::open_screenshot_overlay_async(app.clone(), "window".to_string());

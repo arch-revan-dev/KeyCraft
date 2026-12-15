@@ -308,6 +308,7 @@ pub async fn trigger_screenshot(
     app: AppHandle,
     state: State<'_, AppState>,
     mode: String,
+    delay_ms: Option<u64>,
 ) -> Result<(), String> {
     let enabled = state
         .engine
@@ -317,7 +318,15 @@ pub async fn trigger_screenshot(
     if !enabled {
         return Ok(());
     }
-    windows_mgr::open_screenshot_overlay_async(app, mode);
+    let delay = delay_ms.unwrap_or(0).min(15_000);
+    if delay > 0 {
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(delay));
+            windows_mgr::open_screenshot_overlay_async(app, mode);
+        });
+    } else {
+        windows_mgr::open_screenshot_overlay_async(app, mode);
+    }
     Ok(())
 }
 

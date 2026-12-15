@@ -141,7 +141,7 @@ export async function getRuntimeStatus(): Promise<RuntimeStatus> {
       autostart: browserPreviewConfig.system.autostart,
       os_snipping_prtsc_enabled: false,
       elevated_mismatch: false,
-      version: '0.1.26',
+      version: '0.2.0',
       config_path: 'C:\\Users\\user\\AppData\\Roaming\\KeyCraft\\config\\config.json',
       default_screenshots_dir: 'C:\\Users\\user\\Pictures\\KeyCraft',
     };
@@ -157,7 +157,7 @@ export async function relaunchElevated(): Promise<void> {
 export async function getUpdateStatus(): Promise<UpdateInfo> {
   if (!isTauriRuntime()) {
     return {
-      current_version: '0.1.26',
+      current_version: '0.2.0',
       latest_version: null,
       update_available: false,
       release_url: null,
@@ -176,8 +176,8 @@ export async function getUpdateStatus(): Promise<UpdateInfo> {
 export async function checkForUpdate(): Promise<UpdateInfo> {
   if (!isTauriRuntime()) {
     return {
-      current_version: '0.1.26',
-      latest_version: '0.1.26',
+      current_version: '0.2.0',
+      latest_version: '0.2.0',
       update_available: false,
       release_url: 'https://github.com/arch-revan-dev/KeyCraft/releases',
       download_url: null,
@@ -230,9 +230,15 @@ export async function sandboxReset(): Promise<void> {
   await invoke<void>('sandbox_reset');
 }
 
-export async function triggerScreenshot(mode: 'region' | 'window' | 'fullscreen'): Promise<void> {
+export async function triggerScreenshot(
+  mode: 'region' | 'window' | 'fullscreen',
+  delayMs = 0
+): Promise<void> {
   if (!isTauriRuntime()) return;
-  await invoke<void>('trigger_screenshot', { mode });
+  await invoke<void>('trigger_screenshot', {
+    mode,
+    delayMs: delayMs > 0 ? delayMs : undefined,
+  });
 }
 
 export async function getCaptureMetadata(): Promise<CaptureMetadata> {

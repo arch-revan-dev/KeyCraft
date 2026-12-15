@@ -236,12 +236,18 @@
       {/if}
     </div>
   {:else}
-    <!-- Ultra-slim unobtrusive 16px edge handle flush against left screen edge -->
-    <div
+    <!-- Ultra-slim unobtrusive edge handle flush against left screen edge -->
+    <button
+      type="button"
       class="edge-handle"
       class:has-pins={pins.length > 0}
       class:live={activeOnScreenCount > 0}
-      title={pins.length > 0 ? `Закрепы (${pins.length}) — наведите, чтобы открыть` : 'Папочка закрепов — наведите или перетащите сюда'}
+      aria-label={pins.length > 0 ? `Открыть папочку закрепов (${pins.length})` : 'Открыть папочку закрепов'}
+      title={pins.length > 0 ? `Закрепы (${pins.length}) — наведите или нажмите, чтобы открыть` : 'Папочка закрепов — наведите, нажмите или перетащите сюда'}
+      onclick={(e) => {
+        e.stopPropagation();
+        handleEnter();
+      }}
     >
       <span class="handle-bar"></span>
       <span class="handle-icon">
@@ -250,7 +256,7 @@
       {#if peekPins.length > 0}
         <span class="handle-count mono tabular">{pins.length}</span>
       {/if}
-    </div>
+    </button>
   {/if}
 </div>
 

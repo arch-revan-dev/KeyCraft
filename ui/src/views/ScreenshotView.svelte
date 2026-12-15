@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Camera, AppWindow, Maximize, ExternalLink } from 'lucide-svelte';
+  import { Camera, AppWindow, Maximize, Timer, ExternalLink } from 'lucide-svelte';
   import SettingGroup from '../components/SettingGroup.svelte';
   import SettingRow from '../components/SettingRow.svelte';
   import Toggle from '../components/Toggle.svelte';
@@ -28,12 +28,49 @@
 
   let osSnippingEnabled = $state(false);
   let osToggleHint = $state('');
+  let delayCountdown = $state<number | null>(null);
+  let delayTimer: ReturnType<typeof setInterval> | null = null;
 
   $effect(() => {
     if (status) {
       osSnippingEnabled = status.os_snipping_prtsc_enabled;
     }
   });
+
+  $effect(() => {
+    return () => {
+      if (delayTimer !== null) {
+        clearInterval(delayTimer);
+        delayTimer = null;
+      }
+    };
+  });
+
+  async function triggerDelayedRegion() {
+    if (!config.screenshot.enabled || delayCountdown !== null) return;
+    delayCountdown = 3;
+    if (delayTimer !== null) clearInterval(delayTimer);
+    delayTimer = setInterval(() => {
+      if (delayCountdown !== null && delayCountdown > 1) {
+        delayCountdown -= 1;
+      } else {
+        delayCountdown = null;
+        if (delayTimer !== null) {
+          clearInterval(delayTimer);
+          delayTimer = null;
+        }
+      }
+    }, 1000);
+    try {
+      await triggerScreenshot('region', 3000);
+    } catch {
+      delayCountdown = null;
+      if (delayTimer !== null) {
+        clearInterval(delayTimer);
+        delayTimer = null;
+      }
+    }
+  }
 
   function patch(mutator: (draft: KeyCraftConfig) => void) {
     const next = cloneConfig(config);
@@ -112,6 +149,16 @@
     <button type="button" class="btn" disabled={!config.screenshot.enabled} onclick={() => triggerScreenshot('fullscreen')}>
       <Maximize size={14} strokeWidth={1.5} />
       Весь экран
+    </button>
+    <button
+      type="button"
+      class="btn"
+      disabled={!config.screenshot.enabled || delayCountdown !== null}
+      title="Снять область с задержкой 3 секунды — удобно для выпадающих меню и подсказок"
+      onclick={triggerDelayedRegion}
+    >
+      <Timer size={14} strokeWidth={1.5} />
+      {delayCountdown !== null ? `Через ${delayCountdown} с…` : 'Через 3 сек'}
     </button>
   </div>
 

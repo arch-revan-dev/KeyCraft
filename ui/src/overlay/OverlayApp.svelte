@@ -23,6 +23,7 @@
     Check,
     X,
     GripHorizontal,
+    Hand,
     ZoomIn,
     ZoomOut,
   } from 'lucide-svelte';
@@ -65,7 +66,8 @@
 
   const TOOL_STORAGE_KEY = 'kc_overlay_last_tool';
   const HANDLE_RADIUS = 4.5;
-  const HANDLE_HIT = 10;
+  const HANDLE_HIT = 14;
+  const EDGE_HIT = 7;
   const MIN_SEL_SIZE = 12;
   const MIN_ZOOM = 1;
   const MAX_ZOOM = 8;
@@ -135,7 +137,20 @@
   let panX = $state(0);
   let panY = $state(0);
   let panning = $state(false);
+  let panMode = $state(false);
   let panStart = { x: 0, y: 0, panX: 0, panY: 0 };
+  let strokeWheelAccum = 0;
+  let lastTouchpadScrollAt = 0;
+
+  let loupeHex = $state('#000000');
+  let colorToast = $state<string | null>(null);
+  let colorToastTimer: ReturnType<typeof setTimeout> | null = null;
+
+  $effect(() => {
+    if (zoom <= 1 && panMode) {
+      panMode = false;
+    }
+  });
 
   let textPrompt = $state<{ id: number; x: number; y: number; value: string } | null>(null);
   let textPromptSeq = 0;
@@ -262,10 +277,11 @@
   }
 
   function resetZoom() {
-    if (zoom === 1 && panX === 0 && panY === 0) return;
+    if (zoom === 1 && panX === 0 && panY === 0 && !panMode) return;
     zoom = 1;
     panX = 0;
     panY = 0;
+    panMode = false;
     if (textPrompt && textInputEl) {
       requestAnimationFrame(() => resizeTextArea(textInputEl));
     }
@@ -536,6 +552,14 @@
       panX = 0;
       panY = 0;
       panning = false;
+      panMode = false;
+      strokeWheelAccum = 0;
+      lastTouchpadScrollAt = 0;
+      colorToast = null;
+      if (colorToastTimer !== null) {
+        clearTimeout(colorToastTimer);
+        colorToastTimer = null;
+      }
       stepCounter = 1;
       cursor = { x: 0, y: 0, visible: false };
       if (canvasEl) {
@@ -578,6 +602,14 @@
       panX = 0;
       panY = 0;
       panning = false;
+      panMode = false;
+      strokeWheelAccum = 0;
+      lastTouchpadScrollAt = 0;
+      colorToast = null;
+      if (colorToastTimer !== null) {
+        clearTimeout(colorToastTimer);
+        colorToastTimer = null;
+      }
       stepCounter = 1;
       cursor = { x: 0, y: 0, visible: false };
       activeColor = m.default_color || '#DC2626';
@@ -852,6 +884,12 @@
         return;
       }
 
+      if (phase === 'selecting' && e.code === 'KeyC' && cursor.visible && meta?.show_magnifier) {
+        e.preventDefault();
+        void copyLoupeColor();
+        return;
+      }
+
       // Layout-independent tool shortcuts (work on both RU and EN layouts)
       if (phase === 'annotating') {
         const matched = TOOLS.find((t) => t.code === e.code || t.altCode === e.code);
@@ -878,6 +916,7 @@
       if (rafId !== null) cancelAnimationFrame(rafId);
       if (flyTimer !== null) clearTimeout(flyTimer);
       if (folderMotionTimer !== null) clearTimeout(folderMotionTimer);
+      if (colorToastTimer !== null) clearTimeout(colorToastTimer);
       delete kcWin.__kcLoadPending;
       delete kcWin.__kcClearOverlay;
       unlistenOpen?.();
@@ -945,6 +984,15 @@
         return h;
       }
     }
+    // Also allow grabbing anywhere along the 4 selection edges (essential on Precision Touchpads)
+    const tl = worldToScreen(s.x, s.y);
+    const br = worldToScreen(s.x + s.w, s.y + s.h);
+    if (screenX >= tl.x - EDGE_HIT && screenX <= br.x + EDGE_HIT && screenY >= tl.y - EDGE_HIT && screenY <= br.y + EDGE_HIT) {
+      if (Math.abs(screenY - tl.y) <= EDGE_HIT) return 'n';
+      if (Math.abs(screenY - br.y) <= EDGE_HIT) return 's';
+      if (Math.abs(screenX - tl.x) <= EDGE_HIT) return 'w';
+      if (Math.abs(screenX - br.x) <= EDGE_HIT) return 'e';
+    }
     return null;
   }
 
@@ -972,7 +1020,7 @@
   const rootCursor = $derived.by(() => {
     if (draggingPin?.moved) return 'grabbing';
     if (panning) return 'grabbing';
-    if (spaceHeld && zoom > 1) return 'grab';
+    if ((spaceHeld || panMode) && zoom > 1) return 'grab';
     if (activeResize) return cursorForHandle(activeResize);
     if (phase === 'selecting') return 'crosshair';
     const wcur = screenToWorld(cursor.x, cursor.y);
@@ -1114,7 +1162,7 @@
 
   function drawMagnifier() {
     if (!loupeEl || !bgSource) return;
-    const lctx = loupeEl.getContext('2d');
+    const lctx = loupeEl.getContext('2d', { willReadFrequently: true });
     if (!lctx) return;
     const size = 104;
     const zoomFactor = 6;
@@ -1127,15 +1175,51 @@
     lctx.clearRect(0, 0, size, size);
     lctx.drawImage(bgSource, sx, sy, sample, sample, 0, 0, size, size);
 
+    const mid = size / 2;
+    try {
+      const px = lctx.getImageData(mid, mid, 1, 1).data;
+      const hex =
+        '#' +
+        [px[0], px[1], px[2]]
+          .map((v) => v.toString(16).padStart(2, '0'))
+          .join('')
+          .toUpperCase();
+      if (hex !== loupeHex) loupeHex = hex;
+    } catch {
+      // Ignore if canvas is tainted or unavailable
+    }
+
     lctx.strokeStyle = 'rgba(79, 139, 255, 0.9)';
     lctx.lineWidth = 1;
-    const mid = size / 2;
     lctx.beginPath();
     lctx.moveTo(mid, 0);
     lctx.lineTo(mid, size);
     lctx.moveTo(0, mid);
     lctx.lineTo(size, mid);
     lctx.stroke();
+  }
+
+  async function copyLoupeColor() {
+    const hex = loupeHex;
+    try {
+      await navigator.clipboard.writeText(hex);
+    } catch {
+      // Fallback copy via temporary input if clipboard API is unavailable
+      const ta = document.createElement('textarea');
+      ta.value = hex;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+    }
+    colorToast = hex;
+    if (colorToastTimer !== null) clearTimeout(colorToastTimer);
+    colorToastTimer = setTimeout(() => {
+      colorToast = null;
+      colorToastTimer = null;
+    }, 1400);
   }
 
   function pointInSelection(x: number, y: number): boolean {
@@ -1155,6 +1239,10 @@
   }
 
   function onPointerDown(e: PointerEvent) {
+    if (folderOpen) {
+      folderOpen = false;
+    }
+
     // Middle-click or right-click drag pans smoothly when zoomed in
     if ((e.button === 1 || e.button === 2) && zoom > 1) {
       e.preventDefault();
@@ -1166,8 +1254,8 @@
 
     if (e.button !== 0) return;
 
-    // Space + left drag pans canvas when zoomed in
-    if (spaceHeld && zoom > 1) {
+    // Space + left drag (or Hand mode on touchpad) pans canvas when zoomed in
+    if ((spaceHeld || panMode) && zoom > 1) {
       e.preventDefault();
       panning = true;
       panStart = { x: e.clientX, y: e.clientY, panX, panY };
@@ -1461,17 +1549,52 @@
   function onWheel(e: WheelEvent) {
     e.preventDefault();
     if (e.shiftKey && phase === 'annotating') {
-      stepStrokeWidth(e.deltaY < 0 ? 1 : -1);
+      strokeWheelAccum += e.deltaY;
+      if (Math.abs(strokeWheelAccum) >= 36) {
+        stepStrokeWidth(strokeWheelAccum < 0 ? 1 : -1);
+        strokeWheelAccum = 0;
+      }
       return;
     }
-    // Smooth touchpad pinch-to-zoom (ctrlKey + small deltaY) or crisp mouse wheel steps
-    const factor =
-      e.ctrlKey && Math.abs(e.deltaY) < 40
-        ? Math.exp(-e.deltaY * 0.012)
-        : e.deltaY < 0
-          ? 1.2
-          : 1 / 1.2;
-    zoomBy(factor, e.clientX, e.clientY);
+
+    // Precision Touchpad pinch-to-zoom (ctrlKey + small deltaY) or Ctrl+mouse wheel
+    if (e.ctrlKey) {
+      const factor =
+        Math.abs(e.deltaY) < 48
+          ? Math.max(0.78, Math.min(1.28, Math.exp(-e.deltaY * 0.012)))
+          : e.deltaY < 0
+            ? 1.2
+            : 1 / 1.2;
+      zoomBy(factor, e.clientX, e.clientY);
+      return;
+    }
+
+    const now = performance.now();
+    const absX = Math.abs(e.deltaX);
+    const absY = Math.abs(e.deltaY);
+    const isDiscreteMouseNotch =
+      e.deltaMode !== 0 ||
+      (absX === 0 &&
+        absY >= 50 &&
+        (absY % 50 === 0 || absY % 120 === 0 || Math.abs(absY % (100 / 3)) < 0.08));
+    const isTouchpadScroll =
+      absX > 0 ||
+      !isDiscreteMouseNotch ||
+      now - lastTouchpadScrollAt < 220;
+
+    if (isTouchpadScroll) {
+      lastTouchpadScrollAt = now;
+      if (zoom > 1) {
+        const clamped = clampPan(panX - e.deltaX, panY - e.deltaY, zoom);
+        panX = clamped.x;
+        panY = clamped.y;
+        scheduleRedraw();
+      }
+      return;
+    }
+
+    // Standard discrete mouse wheel zooms smoothly toward cursor
+    zoomBy(e.deltaY < 0 ? 1.2 : 1 / 1.2, e.clientX, e.clientY);
   }
 
   function commitTextPrompt() {
@@ -1848,12 +1971,22 @@
         Готово (Esc)
       </button>
     </div>
+  {:else if colorToast}
+    <div class="hint-pill color-toast" role="status">
+      <span class="toast-swatch" style={`background:${colorToast}`}></span>
+      <span>Цвет <span class="mono">{colorToast}</span> скопирован</span>
+    </div>
   {:else if phase === 'selecting' && !draggingSelection}
     <div class="hint-pill">
-      <span>Выделите область мышью</span>
+      <span>Выделите область</span>
       <span class="hint-sep"></span>
-      <kbd>Колёсико</kbd>
+      <kbd>Щипок / Колёсико</kbd>
       <span>зум</span>
+      {#if meta?.show_magnifier}
+        <span class="hint-sep"></span>
+        <kbd>C</kbd>
+        <span>цвет</span>
+      {/if}
       <span class="hint-sep"></span>
       <kbd>Ctrl+A</kbd>
       <span>весь экран</span>
@@ -1895,11 +2028,24 @@
     <button
       type="button"
       class="zoom-btn"
-      title="Приблизить (+ или колёсико вверх)"
+      title="Приблизить (+, щипок или колёсико вверх)"
       disabled={zoom >= MAX_ZOOM}
       onclick={() => zoomBy(1.25, viewportW / 2, viewportH / 2)}
     >
       <ZoomIn size={14} strokeWidth={1.6} />
+    </button>
+    <span class="zoom-sep"></span>
+    <button
+      type="button"
+      class="zoom-btn"
+      class:active={panMode}
+      title={zoom > 1 ? 'Режим руки: перемещение холста одним пальцем (или два пальца на тачпаде / Space)' : 'Приблизьте холст, чтобы включить перемещение'}
+      disabled={zoom <= MIN_ZOOM}
+      onclick={() => {
+        panMode = !panMode;
+      }}
+    >
+      <Hand size={13} strokeWidth={1.6} />
     </button>
   </div>
 
@@ -1920,11 +2066,15 @@
   {#if phase === 'selecting' && meta?.show_magnifier && cursor.visible}
     <div
       class="loupe"
-      style={`left:${Math.min(viewportW - 124, cursor.x + 18)}px;top:${Math.min(viewportH - 134, cursor.y + 18)}px`}
+      style={`left:${Math.min(viewportW - 124, cursor.x + 18)}px;top:${Math.min(viewportH - 156, cursor.y + 18)}px`}
     >
       <canvas bind:this={loupeEl} width={104} height={104}></canvas>
       <div class="loupe-coords mono tabular">
         {Math.round(worldCursor.x * scaleX)}, {Math.round(worldCursor.y * scaleY)}
+      </div>
+      <div class="loupe-color mono tabular">
+        <span class="loupe-swatch" style={`background:${loupeHex}`}></span>
+        <span>{loupeHex}</span>
       </div>
     </div>
   {/if}
@@ -2288,6 +2438,30 @@
     cursor: not-allowed;
   }
 
+  .zoom-btn.active {
+    background: rgba(59, 130, 246, 0.28);
+    color: #93c5fd;
+  }
+
+  .zoom-sep {
+    width: 1px;
+    height: 14px;
+    margin: 0 2px;
+    background: rgba(255, 255, 255, 0.12);
+  }
+
+  .color-toast {
+    border-color: rgba(96, 165, 250, 0.42);
+  }
+
+  .toast-swatch {
+    width: 11px;
+    height: 11px;
+    border-radius: 3px;
+    border: 1px solid rgba(255, 255, 255, 0.38);
+    flex-shrink: 0;
+  }
+
   .zoom-pct {
     height: 24px;
     min-width: 44px;
@@ -2353,11 +2527,29 @@
   }
 
   .loupe-coords {
-    padding: 3px 6px;
+    padding: 3px 6px 2px;
     font-size: 10px;
     color: #a1a1aa;
     text-align: center;
     border-top: 1px solid rgba(255, 255, 255, 0.1);
+  }
+
+  .loupe-color {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    padding: 2px 6px 4px;
+    font-size: 10px;
+    color: #e4e4e7;
+  }
+
+  .loupe-swatch {
+    width: 9px;
+    height: 9px;
+    border-radius: 2px;
+    border: 1px solid rgba(255, 255, 255, 0.35);
+    flex-shrink: 0;
   }
 
   .inline-text-box {

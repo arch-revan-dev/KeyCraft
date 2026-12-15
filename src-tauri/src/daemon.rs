@@ -462,7 +462,7 @@ pub fn start_daemon(app: AppHandle) {
                             }
                         };
 
-                        run_engine_input(&app, &state, input, &app_ctx, 2);
+                        run_engine_input(&app, &state, input, &app_ctx, 1);
                     }
                 }
             }
@@ -492,15 +492,7 @@ fn run_engine_input(
         (act, save_cfg)
     };
 
-    if let Some(cfg) = config_to_save {
-        let _ = store::save_config(&cfg);
-        if let Ok(mut sb) = state.sandbox_engine.lock() {
-            sb.update_config(cfg.clone());
-        }
-        let _ = app.emit("config-updated", &cfg);
-        crate::logger::log_line("INFO", "auto-learned word saved to user dictionary");
-    }
-
+    // Execute text injection FIRST before any disk I/O or IPC emit so auto-learning never stutters typing.
     match action {
         EngineAction::NoOp => {}
         EngineAction::ReplaceText {
@@ -525,6 +517,18 @@ fn run_engine_input(
             }
             let _ = state.platform.insert_text(&text);
         }
+    }
+
+    if let Some(cfg) = config_to_save {
+        if let Ok(mut sb) = state.sandbox_engine.lock() {
+            sb.update_config(cfg.clone());
+        }
+        let app_clone = app.clone();
+        std::thread::spawn(move || {
+            let _ = store::save_config(&cfg);
+            let _ = app_clone.emit("config-updated", &cfg);
+            crate::logger::log_line("INFO", "auto-learned word saved to user dictionary");
+        });
     }
 }
 

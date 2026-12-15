@@ -70,6 +70,8 @@ const DRAG_ACTIVATION_PX: i32 = 12;
 
 const TOPMOST_TIMER_ID: usize = 1;
 const TOPMOST_INTERVAL_MS: u32 = 1500;
+const GEOMETRY_SAVE_TIMER_ID: usize = 2;
+const GEOMETRY_SAVE_DEBOUNCE_MS: u32 = 300;
 
 const WM_KC_PIN_UPDATE_IMAGE: u32 = WM_APP + 1;
 const WM_KC_PIN_SET_VISIBLE: u32 = WM_APP + 2;
@@ -195,7 +197,13 @@ unsafe fn emit_geometry(hwnd: HWND, state: &PinState) {
     }
 }
 
-unsafe fn apply_scale(hwnd: HWND, state: &mut PinState, next_scale: f32, anchor_center: bool) {
+unsafe fn apply_scale(
+    hwnd: HWND,
+    state: &mut PinState,
+    next_scale: f32,
+    anchor_center: bool,
+    defer_persist: bool,
+) {
     let (scale, total_w, total_h) = compute_scaled_dimensions(state.width, state.height, next_scale);
     state.scale = scale;
 
@@ -224,7 +232,13 @@ unsafe fn apply_scale(hwnd: HWND, state: &mut PinState, next_scale: f32, anchor_
         flags,
     );
     let _ = InvalidateRect(hwnd, None, false);
-    emit_geometry(hwnd, state);
+    if defer_persist {
+        // Coalesce high-frequency Precision Touchpad wheel ticks into one disk write
+        let _ = SetTimer(hwnd, GEOMETRY_SAVE_TIMER_ID, GEOMETRY_SAVE_DEBOUNCE_MS, None);
+    } else {
+        let _ = KillTimer(hwnd, GEOMETRY_SAVE_TIMER_ID);
+        emit_geometry(hwnd, state);
+    }
 }
 
 unsafe fn show_context_menu(hwnd: HWND, state: &mut PinState) {
@@ -270,9 +284,9 @@ unsafe fn show_context_menu(hwnd: HWND, state: &mut PinState) {
     match cmd {
         CMD_EDIT => (state.on_event)(PinWindowEvent::EditRequested(state.id)),
         CMD_COPY => (state.on_event)(PinWindowEvent::CopyRequested(state.id)),
-        CMD_ZOOM_IN => apply_scale(hwnd, state, state.scale * 1.15, true),
-        CMD_ZOOM_OUT => apply_scale(hwnd, state, state.scale / 1.15, true),
-        CMD_ZOOM_100 => apply_scale(hwnd, state, 1.0, true),
+        CMD_ZOOM_IN => apply_scale(hwnd, state, state.scale * 1.15, true, false),
+        CMD_ZOOM_OUT => apply_scale(hwnd, state, state.scale / 1.15, true, false),
+        CMD_ZOOM_100 => apply_scale(hwnd, state, 1.0, true, false),
         CMD_TUCK => {
             cleanup_drag_ui(hwnd, state);
             let _ = ShowWindow(hwnd, SW_HIDE);
@@ -460,6 +474,13 @@ unsafe extern "system" fn pin_wnd_proc(
             LRESULT(0)
         }
         WM_TIMER => {
+            if wparam.0 == GEOMETRY_SAVE_TIMER_ID {
+                let _ = KillTimer(hwnd, GEOMETRY_SAVE_TIMER_ID);
+                if !ptr.is_null() {
+                    emit_geometry(hwnd, &*ptr);
+                }
+                return LRESULT(0);
+            }
             // Only re-assert HWND_TOPMOST if Windows actually stripped WS_EX_TOPMOST!
             // This prevents multiple simultaneous pins from fighting each other's Z-order
             // or jumping on top of open right-click context menus.
@@ -515,13 +536,13 @@ unsafe extern "system" fn pin_wnd_proc(
                     (state.on_event)(PinWindowEvent::EditRequested(state.id));
                     return LRESULT(0);
                 } else if vk == usize::from(VK_OEM_PLUS.0) || vk == usize::from(VK_ADD.0) {
-                    apply_scale(hwnd, state, state.scale * 1.12, true);
+                    apply_scale(hwnd, state, state.scale * 1.12, true, false);
                     return LRESULT(0);
                 } else if vk == usize::from(VK_OEM_MINUS.0) || vk == usize::from(VK_SUBTRACT.0) {
-                    apply_scale(hwnd, state, state.scale / 1.12, true);
+                    apply_scale(hwnd, state, state.scale / 1.12, true, false);
                     return LRESULT(0);
                 } else if vk == usize::from(b'0') {
-                    apply_scale(hwnd, state, 1.0, true);
+                    apply_scale(hwnd, state, 1.0, true, false);
                     return LRESULT(0);
                 }
             }
@@ -530,13 +551,13 @@ unsafe extern "system" fn pin_wnd_proc(
         WM_MOUSEWHEEL => {
             if !ptr.is_null() {
                 let state = &mut *ptr;
-                let delta = ((wparam.0 >> 16) as i16) as f32 / 120.0;
+                let delta = (((wparam.0 >> 16) as i16) as f32 / 120.0).clamp(-2.5, 2.5);
                 let factor = if delta >= 0.0 {
                     1.1_f32.powf(delta)
                 } else {
                     1.0 / 1.1_f32.powf(-delta)
                 };
-                apply_scale(hwnd, state, state.scale * factor, true);
+                apply_scale(hwnd, state, state.scale * factor, true, true);
             }
             LRESULT(0)
         }
@@ -747,6 +768,7 @@ unsafe extern "system" fn pin_wnd_proc(
                 cleanup_drag_ui(hwnd, &mut *ptr);
             }
             let _ = KillTimer(hwnd, TOPMOST_TIMER_ID);
+            let _ = KillTimer(hwnd, GEOMETRY_SAVE_TIMER_ID);
             PostQuitMessage(0);
             LRESULT(0)
         }

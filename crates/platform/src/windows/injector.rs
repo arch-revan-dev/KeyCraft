@@ -1,12 +1,15 @@
 //! Synthetic text injection (`SendInput` with `dwExtraInfo` anti-recursion marker),
 //! OS keyboard layout switching (`WM_INPUTLANGCHANGEREQUEST`), and safe selection conversion.
 
+use std::sync::OnceLock;
+
 use keycraft_core_engine::Language;
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetKeyboardLayoutList, SendInput, HKL, INPUT, INPUT_0, INPUT_KEYBOARD,
-    KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, VIRTUAL_KEY, VK_BACK,
-    VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_RCONTROL, VK_RMENU, VK_RSHIFT,
+    GetAsyncKeyState, GetKeyboardLayout, GetKeyboardLayoutList, SendInput, HKL, INPUT, INPUT_0,
+    INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, VIRTUAL_KEY,
+    VK_BACK, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_MENU, VK_RCONTROL, VK_RMENU,
+    VK_RSHIFT, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId, PostMessageW, GUITHREADINFO,
@@ -80,43 +83,52 @@ fn send_batch(inputs: &[INPUT]) -> PlatformResult<()> {
 }
 
 /// Release any physically held side-specific modifier keys temporarily before injecting synthetic keys.
+/// Checks logical Shift/Ctrl/Alt first to avoid unnecessary syscalls during normal typing.
 fn release_held_modifiers(out: &mut Vec<INPUT>) {
-    for vk in [
-        VK_LSHIFT,
-        VK_RSHIFT,
-        VK_LCONTROL,
-        VK_RCONTROL,
-        VK_LMENU,
-        VK_RMENU,
-    ] {
-        let down = unsafe { (GetAsyncKeyState(i32::from(vk.0)) as u16 & 0x8000) != 0 };
-        if down {
-            out.push(make_vk_input(vk, true));
+    let check_pair = |logical: VIRTUAL_KEY, left: VIRTUAL_KEY, right: VIRTUAL_KEY, out: &mut Vec<INPUT>| {
+        let any_down = unsafe { (GetAsyncKeyState(i32::from(logical.0)) as u16 & 0x8000) != 0 };
+        if !any_down {
+            return;
         }
-    }
-}
-
-/// Find the installed Windows `HKL` for Russian or English using a zero-allocation stack buffer.
-fn find_hkl_for_language(target: Language) -> Option<HKL> {
-    let want_primary = match target {
-        Language::Ru => LANG_RUSSIAN,
-        Language::En => LANG_ENGLISH,
-    };
-    unsafe {
-        let mut hkls = [HKL::default(); 16];
-        let filled = GetKeyboardLayoutList(Some(&mut hkls));
-        if filled <= 0 {
-            return None;
-        }
-        let n = (filled as usize).min(hkls.len());
-        for &hkl in &hkls[..n] {
-            let lang_id = (hkl.0 as usize & 0xFFFF) as u16;
-            if (lang_id & 0x03FF) == want_primary {
-                return Some(hkl);
+        for vk in [left, right] {
+            let down = unsafe { (GetAsyncKeyState(i32::from(vk.0)) as u16 & 0x8000) != 0 };
+            if down {
+                out.push(make_vk_input(vk, true));
             }
         }
-    }
-    None
+    };
+    check_pair(VK_SHIFT, VK_LSHIFT, VK_RSHIFT, out);
+    check_pair(VK_CONTROL, VK_LCONTROL, VK_RCONTROL, out);
+    check_pair(VK_MENU, VK_LMENU, VK_RMENU, out);
+}
+
+static CACHED_HKLS: OnceLock<(Option<isize>, Option<isize>)> = OnceLock::new();
+
+/// Find the installed Windows `HKL` for Russian or English (cached after first lookup).
+fn find_hkl_for_language(target: Language) -> Option<HKL> {
+    let (ru, en) = *CACHED_HKLS.get_or_init(|| unsafe {
+        let mut hkls = [HKL::default(); 16];
+        let filled = GetKeyboardLayoutList(Some(&mut hkls));
+        let mut ru_hkl = None;
+        let mut en_hkl = None;
+        if filled > 0 {
+            let n = (filled as usize).min(hkls.len());
+            for &hkl in &hkls[..n] {
+                let lang_id = (hkl.0 as usize & 0xFFFF) as u16;
+                match lang_id & 0x03FF {
+                    LANG_RUSSIAN if ru_hkl.is_none() => ru_hkl = Some(hkl.0 as isize),
+                    LANG_ENGLISH if en_hkl.is_none() => en_hkl = Some(hkl.0 as isize),
+                    _ => {}
+                }
+            }
+        }
+        (ru_hkl, en_hkl)
+    });
+    let raw = match target {
+        Language::Ru => ru,
+        Language::En => en,
+    }?;
+    Some(HKL(raw as *mut core::ffi::c_void))
 }
 
 pub fn set_foreground_layout(target: Language) -> PlatformResult<()> {
@@ -127,6 +139,16 @@ pub fn set_foreground_layout(target: Language) -> PlatformResult<()> {
         let hwnd = GetForegroundWindow();
         if !hwnd.0.is_null() {
             let tid = GetWindowThreadProcessId(hwnd, None);
+            // Skip redundant WM_INPUTLANGCHANGEREQUEST if the thread is already on target language
+            let current = GetKeyboardLayout(tid);
+            let cur_primary = ((current.0 as usize & 0xFFFF) as u16) & 0x03FF;
+            let want_primary = match target {
+                Language::Ru => LANG_RUSSIAN,
+                Language::En => LANG_ENGLISH,
+            };
+            if cur_primary == want_primary {
+                return Ok(());
+            }
             let mut gui = GUITHREADINFO {
                 cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
                 ..Default::default()
@@ -152,21 +174,24 @@ pub fn replace_text(
     text: &str,
     switch_layout: Option<Language>,
 ) -> PlatformResult<()> {
-    // Switch OS layout BEFORE sending Unicode input (`KEYEVENTF_UNICODE` is layout-independent),
-    // so the target app finishes flipping HKL while injection runs and the next word starts cleanly.
-    if let Some(lang) = switch_layout {
-        let _ = set_foreground_layout(lang);
-    }
-
-    let mut inputs = Vec::with_capacity(backspace_count * 2 + text.len() * 2 + 8);
+    // Send the full minimal-diff batch FIRST as one atomic SendInput call.
+    // Repeat VK_BACK keydown with a single trailing keyup cuts backspace queue overhead in half.
+    let mut inputs = Vec::with_capacity(backspace_count + 1 + text.len() * 2 + 6);
     release_held_modifiers(&mut inputs);
 
-    for _ in 0..backspace_count {
-        inputs.push(make_vk_input(VK_BACK, false));
+    if backspace_count > 0 {
+        for _ in 0..backspace_count {
+            inputs.push(make_vk_input(VK_BACK, false));
+        }
         inputs.push(make_vk_input(VK_BACK, true));
     }
     make_unicode_inputs(text, &mut inputs);
     send_batch(&inputs)?;
+
+    // Switch OS layout AFTER injection so TSF/IME re-initialization never stalls mid-replacement.
+    if let Some(lang) = switch_layout {
+        let _ = set_foreground_layout(lang);
+    }
 
     Ok(())
 }
@@ -195,8 +220,9 @@ pub fn read_selection_text() -> PlatformResult<Option<String>> {
     send_ctrl_key(u16::from(b'C'))?;
 
     let mut changed = false;
-    for _ in 0..16 {
-        std::thread::sleep(std::time::Duration::from_millis(12));
+    for attempt in 0..24 {
+        let wait_ms = if attempt < 14 { 3 } else { 10 };
+        std::thread::sleep(std::time::Duration::from_millis(wait_ms));
         if clipboard::sequence_number() != seq_before {
             changed = true;
             break;
@@ -225,8 +251,9 @@ pub fn transform_selection(transform: SelectionTransform<'_>) -> PlatformResult<
     send_ctrl_key(u16::from(b'C'))?;
 
     let mut changed = false;
-    for _ in 0..16 {
-        std::thread::sleep(std::time::Duration::from_millis(12));
+    for attempt in 0..24 {
+        let wait_ms = if attempt < 14 { 3 } else { 10 };
+        std::thread::sleep(std::time::Duration::from_millis(wait_ms));
         if clipboard::sequence_number() != seq_before {
             changed = true;
             break;
