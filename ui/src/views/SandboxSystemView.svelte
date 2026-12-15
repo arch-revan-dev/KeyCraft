@@ -250,7 +250,7 @@
       updateInfo = await checkForUpdate();
     } catch (err) {
       updateInfo = {
-        current_version: status?.version ?? '0.1.25',
+        current_version: status?.version ?? '0.1.26',
         latest_version: null,
         update_available: false,
         release_url: null,
@@ -274,7 +274,7 @@
     } catch (err) {
       updateInfo = {
         ...(updateInfo ?? {
-          current_version: status?.version ?? '0.1.25',
+          current_version: status?.version ?? '0.1.26',
           latest_version: null,
           update_available: false,
           release_url: null,
@@ -339,7 +339,7 @@
     </SettingRow>
 
     <SettingRow
-      title={`Текущая версия: v${status?.version ?? updateInfo?.current_version ?? '0.1.25'}`}
+      title={`Текущая версия: v${status?.version ?? updateInfo?.current_version ?? '0.1.26'}`}
       description={updateInfo?.message ?? 'Нажмите «Проверить», чтобы узнать о выходе новой версии'}
     >
       <div class="row-btns">
