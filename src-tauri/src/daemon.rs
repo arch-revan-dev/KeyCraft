@@ -462,7 +462,7 @@ pub fn start_daemon(app: AppHandle) {
                             }
                         };
 
-                        run_engine_input(&app, &state, input, &app_ctx, 1);
+                        run_engine_input(&app, &state, input, &app_ctx, 2);
                     }
                 }
             }

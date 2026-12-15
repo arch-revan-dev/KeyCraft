@@ -60,7 +60,7 @@
   </nav>
 
   <div class="sidebar-footer">
-    <span class="footer-meta">v0.2.1</span>
+    <span class="footer-meta">v0.2.2</span>
   </div>
 </aside>
 

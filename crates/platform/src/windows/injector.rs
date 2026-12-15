@@ -175,14 +175,13 @@ pub fn replace_text(
     switch_layout: Option<Language>,
 ) -> PlatformResult<()> {
     // Send the full minimal-diff batch FIRST as one atomic SendInput call.
-    // Repeat VK_BACK keydown with a single trailing keyup cuts backspace queue overhead in half.
-    let mut inputs = Vec::with_capacity(backspace_count + 1 + text.len() * 2 + 6);
+    // Every VK_BACK MUST be a complete down+up pair so Chromium/Electron/TSF never coalesces
+    // or drops repeated backspaces (which otherwise leaves partial prefixes like "NtgtТеперь").
+    let mut inputs = Vec::with_capacity(backspace_count * 2 + text.len() * 2 + 8);
     release_held_modifiers(&mut inputs);
 
-    if backspace_count > 0 {
-        for _ in 0..backspace_count {
-            inputs.push(make_vk_input(VK_BACK, false));
-        }
+    for _ in 0..backspace_count {
+        inputs.push(make_vk_input(VK_BACK, false));
         inputs.push(make_vk_input(VK_BACK, true));
     }
     make_unicode_inputs(text, &mut inputs);

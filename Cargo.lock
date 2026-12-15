@@ -1804,7 +1804,7 @@ dependencies = [
 
 [[package]]
 name = "keycraft"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1822,7 +1822,7 @@ dependencies = [
 
 [[package]]
 name = "keycraft-core-engine"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "fst",
  "serde",
@@ -1832,14 +1832,14 @@ dependencies = [
 
 [[package]]
 name = "keycraft-dict-builder"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "fst",
 ]
 
 [[package]]
 name = "keycraft-platform"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "crossbeam-channel",
  "keycraft-core-engine",
